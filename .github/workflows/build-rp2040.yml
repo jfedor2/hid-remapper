@@ -17,7 +17,7 @@ jobs:
       - name: Install compiler, libraries and tools
         run: |
           sudo apt update
-          sudo apt install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib srecord
+          sudo apt install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib srecord protobuf-compiler python3-protobuf
       - name: Init pico-sdk Bluetooth / wireless submodules
         run: |
           git -C pico-sdk submodule update --init lib/cyw43-driver lib/lwip lib/btstack

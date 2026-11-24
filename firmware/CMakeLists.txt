@@ -40,6 +40,40 @@ endfunction()
 
 check_and_add_pico_pio_usb_support()
 
+# Config protobuf (../proto/config.proto), encoded and decoded with nanopb.
+# The generator runs protoc with nanopb's plugin, which needs the Python
+# protobuf module.
+set(NANOPB_PATH "${CMAKE_CURRENT_LIST_DIR}/nanopb")
+set(CONFIG_PROTO_DIR "${CMAKE_CURRENT_LIST_DIR}/../proto")
+set(CONFIG_PROTO_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/proto_gen")
+find_program(PROTOC protoc REQUIRED)
+add_custom_command(
+    OUTPUT ${CONFIG_PROTO_GEN_DIR}/config.pb.c ${CONFIG_PROTO_GEN_DIR}/config.pb.h
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CONFIG_PROTO_GEN_DIR}
+    COMMAND ${PROTOC}
+        --plugin=protoc-gen-nanopb=${NANOPB_PATH}/generator/protoc-gen-nanopb
+        -I${CONFIG_PROTO_DIR}
+        --nanopb_out=${CONFIG_PROTO_GEN_DIR}
+        ${CONFIG_PROTO_DIR}/config.proto
+    DEPENDS ${CONFIG_PROTO_DIR}/config.proto ${CONFIG_PROTO_DIR}/config.options
+    COMMENT "Generating config.pb.c/h with nanopb"
+)
+add_custom_target(config_proto_gen DEPENDS ${CONFIG_PROTO_GEN_DIR}/config.pb.c ${CONFIG_PROTO_GEN_DIR}/config.pb.h)
+
+function(add_config_proto TARGET)
+    target_sources(${TARGET} PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/src/config_pb.cc
+        ${CMAKE_CURRENT_LIST_DIR}/src/config_storage.cc
+        ${CMAKE_CURRENT_LIST_DIR}/src/storage_rp.cc
+        ${CONFIG_PROTO_GEN_DIR}/config.pb.c
+        ${NANOPB_PATH}/pb_common.c
+        ${NANOPB_PATH}/pb_decode.c
+        ${NANOPB_PATH}/pb_encode.c
+    )
+    target_include_directories(${TARGET} PRIVATE ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH})
+    add_dependencies(${TARGET} config_proto_gen)
+endfunction()
+
 add_compile_options(-Wall)
 
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
@@ -102,6 +136,7 @@ target_link_libraries(remapper
 pico_set_binary_type(remapper copy_to_ram)
 pico_add_linker_script_override_path(remapper ${CMAKE_CURRENT_LIST_DIR}/linker_single FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper)
+add_config_proto(remapper)
 pico_add_extra_outputs(remapper)
 
 
@@ -145,6 +180,7 @@ target_link_libraries(remapper_dual_a
 )
 pico_generate_pio_header(remapper_dual_a ${CMAKE_CURRENT_LIST_DIR}/src/pico_debug/swd.pio)
 add_fault_led(remapper_dual_a)
+add_config_proto(remapper_dual_a)
 pico_add_extra_outputs(remapper_dual_a)
 
 add_executable(remapper_dual_b
@@ -206,6 +242,7 @@ target_link_libraries(remapper_serial
     tinyusb_board
 )
 add_fault_led(remapper_serial)
+add_config_proto(remapper_serial)
 pico_add_extra_outputs(remapper_serial)
 
 add_executable(flash_b_side
@@ -302,6 +339,7 @@ target_link_libraries(remapper_bt
 pico_set_binary_type(remapper_bt copy_to_ram)
 pico_add_linker_script_override_path(remapper_bt ${CMAKE_CURRENT_LIST_DIR}/linker_bt FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper_bt)
+add_config_proto(remapper_bt)
 pico_add_extra_outputs(remapper_bt)
 
 endif()

@@ -1,0 +1,12 @@
+# nanopb options for config.proto.
+#
+# Repeated fields and strings without a size here decode through callbacks,
+# so the decoded message doesn't need room for the longest there can be.
+# Sizes are only given where a small static array is simpler.
+
+hid_remapper.HardwareConfig.board max_size:32
+hid_remapper.UsbHostPorts.dp_pins max_count:4
+
+hid_remapper.DeviceInfo.firmware_version max_size:32
+hid_remapper.DeviceInfo.board max_size:32
+hid_remapper.DeviceInfo.features max_count:16

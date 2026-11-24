@@ -1,0 +1,579 @@
+#include "config_pb.h"
+
+#include <cstdio>
+#include <utility>
+#include <vector>
+
+#include <pb_decode.h>
+#include <pb_encode.h>
+
+#include "config.h"
+#include "config.pb.h"
+#include "crc.h"
+#include "globals.h"
+#include "interval_override.h"
+#include "our_descriptor.h"
+#include "platform.h"
+#include "remapper.h"
+
+#define CONFIG_SLOT_A_OFFSET (960 * 1024)
+#define CONFIG_SLOT_B_OFFSET (976 * 1024)
+#define CONFIG_SLOT_SIZE (16 * 1024)
+#define CONFIG_SLOT_MAGIC 0x31435248  // 'HRC1'
+
+static SlotPair slots(CONFIG_SLOT_A_OFFSET, CONFIG_SLOT_B_OFFSET, CONFIG_SLOT_SIZE, CONFIG_SLOT_MAGIC);
+
+SlotPair& config_slots() {
+    return slots;
+}
+
+static const uint8_t MAPPING_FLAG_STICKY = 1 << 0;
+static const uint8_t MAPPING_FLAG_TAP = 1 << 1;
+static const uint8_t MAPPING_FLAG_HOLD = 1 << 2;
+
+static const uint32_t DEFAULT_SCALING = 1000;
+static const uint8_t MAX_OP = (uint8_t) Op::DEADZONE2;
+
+// Everything a Config message sets, decoded and validated before any of it
+// replaces the current config. Starts out with the defaults.
+struct staged_config_t {
+    std::vector<mapping_config11_t> mappings;
+    std::vector<std::vector<uint32_t>> macros[NMACROS];
+    std::vector<expr_elem_t> expressions[NEXPRESSIONS];
+    std::vector<quirk_t> quirks;
+
+    uint8_t unmapped_passthrough_layer_mask = 0b11111111;
+    uint32_t partial_scroll_timeout = 1000000;
+    uint32_t tap_hold_threshold = 200000;
+    uint64_t gpio_debounce_time = 5000;
+    uint8_t interval_override = 0;
+    uint8_t our_descriptor_number = 0;
+    uint8_t macro_entry_duration = 0;
+    bool ignore_auth_dev_inputs = false;
+    uint8_t gpio_output_mode = 0;
+    bool normalize_gamepad_inputs = true;
+};
+
+// Decoding
+
+static bool decode_fixed32_list(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* list = (std::vector<uint32_t>*) *arg;
+    while (stream->bytes_left) {
+        uint32_t value;
+        if (!pb_decode_fixed32(stream, &value)) {
+            return false;
+        }
+        list->push_back(value);
+    }
+    return true;
+}
+
+static bool decode_varint_list(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* list = (std::vector<uint32_t>*) *arg;
+    while (stream->bytes_left) {
+        uint32_t value;
+        if (!pb_decode_varint32(stream, &value)) {
+            return false;
+        }
+        list->push_back(value);
+    }
+    return true;
+}
+
+static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* staged = (staged_config_t*) *arg;
+    hid_remapper_Mapping m = hid_remapper_Mapping_init_zero;
+    if (!pb_decode(stream, hid_remapper_Mapping_fields, &m)) {
+        return false;
+    }
+    if (m.has_source_collection) {
+        printf("config: source_collection isn't supported\n");
+        return false;
+    }
+    if ((m.layer_mask > 0xFF) || (m.source_port > 0x0F) || (m.target_port > 0x0F)) {
+        return false;
+    }
+    staged->mappings.push_back((mapping_config11_t){
+        .target_usage = m.target_usage,
+        .source_usage = m.source_usage,
+        .scaling = m.has_scaling ? m.scaling : (int32_t) DEFAULT_SCALING,
+        .layer_mask = (uint8_t) m.layer_mask,
+        .flags = (uint8_t) ((m.sticky ? MAPPING_FLAG_STICKY : 0) |
+                            (m.tap ? MAPPING_FLAG_TAP : 0) |
+                            (m.hold ? MAPPING_FLAG_HOLD : 0)),
+        .hub_ports = (uint8_t) (m.source_port | (m.target_port << 4)),
+    });
+    return true;
+}
+
+static bool decode_macro_entry(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* entries = (std::vector<std::vector<uint32_t>>*) *arg;
+    entries->emplace_back();
+    hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
+    e.usages.funcs.decode = decode_fixed32_list;
+    e.usages.arg = &entries->back();
+    return pb_decode(stream, hid_remapper_MacroEntry_fields, &e);
+}
+
+static bool decode_macro(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* staged = (staged_config_t*) *arg;
+    std::vector<std::vector<uint32_t>> entries;
+    hid_remapper_Macro m = hid_remapper_Macro_init_zero;
+    m.entries.funcs.decode = decode_macro_entry;
+    m.entries.arg = &entries;
+    if (!pb_decode(stream, hid_remapper_Macro_fields, &m)) {
+        return false;
+    }
+    if (m.index >= NMACROS) {
+        return false;
+    }
+    staged->macros[m.index] = std::move(entries);
+    return true;
+}
+
+static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* staged = (staged_config_t*) *arg;
+    std::vector<uint32_t> ops;
+    std::vector<uint32_t> operands;
+    hid_remapper_Expression e = hid_remapper_Expression_init_zero;
+    e.ops.funcs.decode = decode_varint_list;
+    e.ops.arg = &ops;
+    e.operands.funcs.decode = decode_fixed32_list;
+    e.operands.arg = &operands;
+    if (!pb_decode(stream, hid_remapper_Expression_fields, &e)) {
+        return false;
+    }
+    if (e.index >= NEXPRESSIONS) {
+        return false;
+    }
+
+    std::vector<expr_elem_t> elems;
+    elems.reserve(ops.size());
+    size_t next_operand = 0;
+    for (uint32_t op : ops) {
+        if (op > MAX_OP) {
+            return false;
+        }
+        uint32_t val = 0;
+        if ((op == (uint32_t) Op::PUSH) || (op == (uint32_t) Op::PUSH_USAGE)) {
+            if (next_operand >= operands.size()) {
+                return false;
+            }
+            val = operands[next_operand++];
+        }
+        elems.push_back((expr_elem_t){ .op = (Op) op, .val = val });
+    }
+    if (next_operand != operands.size()) {
+        return false;
+    }
+
+    staged->expressions[e.index] = std::move(elems);
+    return true;
+}
+
+static bool decode_quirk(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* staged = (staged_config_t*) *arg;
+    hid_remapper_Quirk q = hid_remapper_Quirk_init_zero;
+    if (!pb_decode(stream, hid_remapper_Quirk_fields, &q)) {
+        return false;
+    }
+    if ((q.vendor_id > 0xFFFF) || (q.product_id > 0xFFFF) || (q.interface > 0xFF) ||
+        (q.report_id > 0xFF) || (q.bitpos > 0xFFFF) || (q.size > QUIRK_SIZE_MASK)) {
+        return false;
+    }
+    staged->quirks.push_back((quirk_t){
+        .vendor_id = (uint16_t) q.vendor_id,
+        .product_id = (uint16_t) q.product_id,
+        .interface = (uint8_t) q.interface,
+        .report_id = (uint8_t) q.report_id,
+        .usage = q.usage,
+        .bitpos = (uint16_t) q.bitpos,
+        .size_flags = (uint8_t) (q.size |
+                                 (q.relative ? QUIRK_FLAG_RELATIVE_MASK : 0) |
+                                 (q.is_signed ? QUIRK_FLAG_SIGNED_MASK : 0)),
+    });
+    return true;
+}
+
+static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& staged) {
+    hid_remapper_Config c = hid_remapper_Config_init_zero;
+    c.mappings.funcs.decode = decode_mapping;
+    c.mappings.arg = &staged;
+    c.macros.funcs.decode = decode_macro;
+    c.macros.arg = &staged;
+    c.expressions.funcs.decode = decode_expression;
+    c.expressions.arg = &staged;
+    c.quirks.funcs.decode = decode_quirk;
+    c.quirks.arg = &staged;
+
+    pb_istream_t stream = pb_istream_from_buffer(data, len);
+    if (!pb_decode(&stream, hid_remapper_Config_fields, &c)) {
+        printf("config: decode failed: %s\n", PB_GET_ERROR(&stream));
+        return false;
+    }
+
+    if (c.has_unmapped_passthrough_layer_mask) {
+        if (c.unmapped_passthrough_layer_mask > 0xFF) {
+            return false;
+        }
+        staged.unmapped_passthrough_layer_mask = c.unmapped_passthrough_layer_mask;
+    }
+    if (c.has_partial_scroll_timeout_us) {
+        staged.partial_scroll_timeout = c.partial_scroll_timeout_us;
+    }
+    if (c.has_tap_hold_threshold_us) {
+        staged.tap_hold_threshold = c.tap_hold_threshold_us;
+    }
+    if (c.has_gpio_debounce_time_ms) {
+        if (c.gpio_debounce_time_ms > 0xFF) {
+            return false;
+        }
+        staged.gpio_debounce_time = c.gpio_debounce_time_ms * 1000;
+    }
+    if (c.has_interval_override) {
+        if (c.interval_override > 0xFF) {
+            return false;
+        }
+        staged.interval_override = c.interval_override;
+    }
+    if (c.has_our_descriptor_number) {
+        // Like the legacy config, fall back to the first descriptor rather
+        // than rejecting the whole config.
+        staged.our_descriptor_number = (c.our_descriptor_number < NOUR_DESCRIPTORS) ? c.our_descriptor_number : 0;
+    }
+    if (c.has_macro_entry_duration) {
+        if (c.macro_entry_duration > 0xFF) {
+            return false;
+        }
+        staged.macro_entry_duration = c.macro_entry_duration;
+    }
+    if (c.has_ignore_auth_dev_inputs) {
+        staged.ignore_auth_dev_inputs = c.ignore_auth_dev_inputs;
+    }
+    if (c.has_gpio_output_mode) {
+        staged.gpio_output_mode = c.gpio_output_mode ? 1 : 0;
+    }
+    if (c.has_normalize_gamepad_inputs) {
+        staged.normalize_gamepad_inputs = c.normalize_gamepad_inputs;
+    }
+
+    return true;
+}
+
+bool apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
+    // Static because it's big-ish and would otherwise live on the stack.
+    static staged_config_t staged;
+    staged = staged_config_t();
+
+    if (!decode_config(data, len, staged)) {
+        return false;
+    }
+
+    config_mappings.swap(staged.mappings);
+
+    my_mutex_enter(MutexId::MACROS);
+    for (int i = 0; i < NMACROS; i++) {
+        macros[i].swap(staged.macros[i]);
+    }
+    my_mutex_exit(MutexId::MACROS);
+
+    my_mutex_enter(MutexId::EXPRESSIONS);
+    for (int i = 0; i < NEXPRESSIONS; i++) {
+        expressions[i].swap(staged.expressions[i]);
+    }
+    my_mutex_exit(MutexId::EXPRESSIONS);
+
+    my_mutex_enter(MutexId::QUIRKS);
+    quirks.swap(staged.quirks);
+    my_mutex_exit(MutexId::QUIRKS);
+
+    unmapped_passthrough_layer_mask = staged.unmapped_passthrough_layer_mask;
+    partial_scroll_timeout = staged.partial_scroll_timeout;
+    tap_hold_threshold = staged.tap_hold_threshold;
+    gpio_debounce_time = staged.gpio_debounce_time;
+    uint8_t prev_interval_override = interval_override;
+    interval_override = staged.interval_override;
+    if (!at_boot && (prev_interval_override != interval_override)) {
+        interval_override_updated();
+    }
+    // Like the legacy config, a descriptor change takes effect after a reboot.
+    our_descriptor_number = staged.our_descriptor_number;
+    macro_entry_duration = staged.macro_entry_duration;
+    ignore_auth_dev_inputs = staged.ignore_auth_dev_inputs;
+    gpio_output_mode = staged.gpio_output_mode;
+    normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
+
+    // Free the old config.
+    staged = staged_config_t();
+
+    return true;
+}
+
+// Encoding (from the current config)
+
+static bool encode_fixed32_packed(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* list = (const std::vector<uint32_t>*) *arg;
+    if (list->empty()) {
+        return true;
+    }
+    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
+        !pb_encode_varint(stream, list->size() * 4)) {
+        return false;
+    }
+    for (uint32_t value : *list) {
+        if (!pb_encode_fixed32(stream, &value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    for (auto const& mapping : config_mappings) {
+        hid_remapper_Mapping m = hid_remapper_Mapping_init_zero;
+        m.source_usage = mapping.source_usage;
+        m.target_usage = mapping.target_usage;
+        if (mapping.scaling != (int32_t) DEFAULT_SCALING) {
+            m.has_scaling = true;
+            m.scaling = mapping.scaling;
+        }
+        m.layer_mask = mapping.layer_mask;
+        m.sticky = (mapping.flags & MAPPING_FLAG_STICKY) != 0;
+        m.tap = (mapping.flags & MAPPING_FLAG_TAP) != 0;
+        m.hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
+        m.source_port = mapping.hub_ports & 0x0F;
+        m.target_port = mapping.hub_ports >> 4;
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, hid_remapper_Mapping_fields, &m)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_macro_entries(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* entries = (const std::vector<std::vector<uint32_t>>*) *arg;
+    for (auto const& entry : *entries) {
+        hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
+        e.usages.funcs.encode = encode_fixed32_packed;
+        e.usages.arg = (void*) &entry;
+        // Empty entries are written too: they're steps of the macro.
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, hid_remapper_MacroEntry_fields, &e)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_macros(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    for (uint32_t i = 0; i < NMACROS; i++) {
+        if (macros[i].empty()) {
+            continue;
+        }
+        hid_remapper_Macro m = hid_remapper_Macro_init_zero;
+        m.index = i;
+        m.entries.funcs.encode = encode_macro_entries;
+        m.entries.arg = (void*) &macros[i];
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, hid_remapper_Macro_fields, &m)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_expr_ops(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* elems = (const std::vector<expr_elem_t>*) *arg;
+    pb_ostream_t sizing = PB_OSTREAM_SIZING;
+    for (auto const& elem : *elems) {
+        pb_encode_varint(&sizing, (uint8_t) elem.op);
+    }
+    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
+        !pb_encode_varint(stream, sizing.bytes_written)) {
+        return false;
+    }
+    for (auto const& elem : *elems) {
+        if (!pb_encode_varint(stream, (uint8_t) elem.op)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* elems = (const std::vector<expr_elem_t>*) *arg;
+    uint32_t count = 0;
+    for (auto const& elem : *elems) {
+        if ((elem.op == Op::PUSH) || (elem.op == Op::PUSH_USAGE)) {
+            count++;
+        }
+    }
+    if (count == 0) {
+        return true;
+    }
+    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
+        !pb_encode_varint(stream, count * 4)) {
+        return false;
+    }
+    for (auto const& elem : *elems) {
+        if ((elem.op == Op::PUSH) || (elem.op == Op::PUSH_USAGE)) {
+            if (!pb_encode_fixed32(stream, &elem.val)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool encode_expressions(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    for (uint32_t i = 0; i < NEXPRESSIONS; i++) {
+        if (expressions[i].empty()) {
+            continue;
+        }
+        hid_remapper_Expression e = hid_remapper_Expression_init_zero;
+        e.index = i;
+        e.ops.funcs.encode = encode_expr_ops;
+        e.ops.arg = (void*) &expressions[i];
+        e.operands.funcs.encode = encode_expr_operands;
+        e.operands.arg = (void*) &expressions[i];
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, hid_remapper_Expression_fields, &e)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_quirks(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    for (auto const& quirk : quirks) {
+        hid_remapper_Quirk q = hid_remapper_Quirk_init_zero;
+        q.vendor_id = quirk.vendor_id;
+        q.product_id = quirk.product_id;
+        q.interface = quirk.interface;
+        q.report_id = quirk.report_id;
+        q.usage = quirk.usage;
+        q.bitpos = quirk.bitpos;
+        q.size = quirk.size_flags & QUIRK_SIZE_MASK;
+        q.relative = (quirk.size_flags & QUIRK_FLAG_RELATIVE_MASK) != 0;
+        q.is_signed = (quirk.size_flags & QUIRK_FLAG_SIGNED_MASK) != 0;
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, hid_remapper_Quirk_fields, &q)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void fill_config_message(hid_remapper_Config* c) {
+    *c = hid_remapper_Config_init_zero;
+    c->mappings.funcs.encode = encode_mappings;
+    c->macros.funcs.encode = encode_macros;
+    c->expressions.funcs.encode = encode_expressions;
+    c->quirks.funcs.encode = encode_quirks;
+
+    // Settings are written even when they're at their defaults, so that a
+    // future change of a default doesn't change an existing config.
+    c->has_unmapped_passthrough_layer_mask = true;
+    c->unmapped_passthrough_layer_mask = unmapped_passthrough_layer_mask;
+    c->has_partial_scroll_timeout_us = true;
+    c->partial_scroll_timeout_us = partial_scroll_timeout;
+    c->has_tap_hold_threshold_us = true;
+    c->tap_hold_threshold_us = tap_hold_threshold;
+    c->has_gpio_debounce_time_ms = true;
+    c->gpio_debounce_time_ms = gpio_debounce_time / 1000;
+    c->has_interval_override = true;
+    c->interval_override = interval_override;
+    c->has_our_descriptor_number = true;
+    c->our_descriptor_number = our_descriptor_number;
+    c->has_macro_entry_duration = true;
+    c->macro_entry_duration = macro_entry_duration;
+    c->has_ignore_auth_dev_inputs = true;
+    c->ignore_auth_dev_inputs = ignore_auth_dev_inputs;
+    c->has_gpio_output_mode = true;
+    c->gpio_output_mode = gpio_output_mode;
+    c->has_normalize_gamepad_inputs = true;
+    c->normalize_gamepad_inputs = normalize_gamepad_inputs;
+}
+
+struct slot_ostream_state_t {
+    SlotPair* slots;
+    uint32_t offset;
+    uint32_t crc;
+};
+
+static bool slot_write_callback(pb_ostream_t* stream, const pb_byte_t* buf, size_t count) {
+    auto* state = (slot_ostream_state_t*) stream->state;
+    state->crc = crc32_update(state->crc, buf, count);
+    // Not stream->bytes_written: nanopb writes submessages through a
+    // substream that shares this callback but counts from zero.
+    uint32_t offset = state->offset;
+    state->offset += count;
+    return state->slots->write_chunk(offset, buf, count) == StorageResult::OK;
+}
+
+PersistConfigReturnCode persist_config_pb() {
+    hid_remapper_Config c;
+    fill_config_message(&c);
+
+    my_mutex_enter(MutexId::MACROS);
+    my_mutex_enter(MutexId::EXPRESSIONS);
+    my_mutex_enter(MutexId::QUIRKS);
+
+    PersistConfigReturnCode ret = PersistConfigReturnCode::FAILED;
+    size_t size;
+    StorageResult result;
+    if (!pb_get_encoded_size(&size, hid_remapper_Config_fields, &c)) {
+        printf("config: sizing failed\n");
+    } else if ((result = slots.write_begin(size)) != StorageResult::OK) {
+        printf("config: write_begin failed (%d, %u bytes)\n", (int) result, (unsigned) size);
+        if (result == StorageResult::TOO_BIG) {
+            ret = PersistConfigReturnCode::CONFIG_TOO_BIG;
+        }
+    } else {
+        slot_ostream_state_t state = { .slots = &slots, .offset = 0, .crc = 0 };
+        pb_ostream_t stream = {
+            .callback = slot_write_callback,
+            .state = &state,
+            .max_size = size,
+            .bytes_written = 0,
+        };
+        if (!pb_encode(&stream, hid_remapper_Config_fields, &c)) {
+            printf("config: encode failed: %s\n", PB_GET_ERROR(&stream));
+            slots.abort();
+        } else if ((result = slots.write_finish(state.crc)) != StorageResult::OK) {
+            printf("config: write_finish failed (%d)\n", (int) result);
+            slots.abort();
+        } else if ((result = slots.commit(true)) != StorageResult::OK) {
+            printf("config: commit failed (%d)\n", (int) result);
+            slots.abort();
+        } else {
+            ret = PersistConfigReturnCode::SUCCESS;
+        }
+    }
+
+    my_mutex_exit(MutexId::QUIRKS);
+    my_mutex_exit(MutexId::EXPRESSIONS);
+    my_mutex_exit(MutexId::MACROS);
+
+    return ret;
+}
+
+void config_pb_init(const uint8_t* legacy_config) {
+    slots.init();
+
+    if (slots.has_persisted()) {
+        if (!apply_config_pb(slots.running_data(), slots.running_length(), true)) {
+            printf("config: stored config doesn't decode, using defaults\n");
+        }
+        return;
+    }
+
+    if (load_config(legacy_config)) {
+        printf("config: importing legacy config\n");
+        PersistConfigReturnCode ret = persist_config_pb();
+        if (ret != PersistConfigReturnCode::SUCCESS) {
+            printf("config: writing imported config failed (%d)\n", (int) ret);
+        }
+    }
+}

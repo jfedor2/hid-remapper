@@ -549,9 +549,9 @@ void load_config_v13(const uint8_t* persisted_config) {
     my_mutex_exit(MutexId::QUIRKS);
 }
 
-void load_config(const uint8_t* persisted_config) {
+bool load_config(const uint8_t* persisted_config) {
     if (!checksum_ok(persisted_config, PERSISTED_CONFIG_SIZE) || !persisted_version_ok(persisted_config)) {
-        return;
+        return false;
     }
 
     uint8_t version = ((config_version_t*) persisted_config)->version;
@@ -564,42 +564,42 @@ void load_config(const uint8_t* persisted_config) {
 
     if ((version == 3) || (version == 4)) {
         load_config_v3_v4(persisted_config);
-        return;
+        return true;
     }
 
     if (version == 5) {
         load_config_v5(persisted_config);
-        return;
+        return true;
     }
 
     if (version == 6) {
         load_config_v6(persisted_config);
-        return;
+        return true;
     }
 
     if ((version == 7) || (version == 8)) {
         load_config_v7_v8(persisted_config);
-        return;
+        return true;
     }
 
     if (version == 9) {
         load_config_v9(persisted_config);
-        return;
+        return true;
     }
 
     if (version == 10) {
         load_config_v10(persisted_config);
-        return;
+        return true;
     }
 
     if (version == 11) {
         load_config_v11(persisted_config);
-        return;
+        return true;
     }
 
     if (version == 12) {
         load_config_v12(persisted_config);
-        return;
+        return true;
     }
 
     // v14 is same as v13, it just introduces a new emulated device type
@@ -613,7 +613,7 @@ void load_config(const uint8_t* persisted_config) {
         (version == 16) ||
         (version == 17)) {
         load_config_v13(persisted_config);
-        return;
+        return true;
     }
 
     persist_config_v18_t* config = (persist_config_v18_t*) persisted_config;
@@ -682,6 +682,8 @@ void load_config(const uint8_t* persisted_config) {
         quirk_config_ptr++;
     }
     my_mutex_exit(MutexId::QUIRKS);
+
+    return true;
 }
 
 void fill_get_config(get_config_t* config) {

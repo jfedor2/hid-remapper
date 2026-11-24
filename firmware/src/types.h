@@ -420,6 +420,7 @@ enum class PersistConfigReturnCode : int8_t {
     UNKNOWN = 0,
     SUCCESS = 1,
     CONFIG_TOO_BIG = 2,
+    FAILED = 3,
 };
 
 struct __attribute__((packed)) persist_config_response_t {

@@ -55,3 +55,13 @@ uint32_t crc32(const uint8_t* buf, int len) {
     }
     return c ^ 0xffffffffL;
 }
+
+// crc32_update(0, buf, len) == crc32(buf, len), and it can be chained.
+uint32_t crc32_update(uint32_t crc, const uint8_t* buf, int len) {
+    uint32_t c = crc ^ 0xffffffffL;
+
+    for (int n = 0; n < len; n++) {
+        c = crc_table[(c ^ buf[n]) & 0xff] ^ (c >> 8);
+    }
+    return c ^ 0xffffffffL;
+}

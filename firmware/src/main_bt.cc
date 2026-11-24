@@ -35,6 +35,7 @@ extern "C" {
 
 #include "activity_led.h"
 #include "config.h"
+#include "config_pb.h"
 #include "descriptor_parser.h"
 #include "globals.h"
 #include "our_descriptor.h"
@@ -972,7 +973,7 @@ int main() {
     pairing_button_init();
     tick_init();
 
-    load_config(FLASH_CONFIG_IN_MEMORY);
+    config_pb_init(FLASH_CONFIG_IN_MEMORY);
     our_descriptor = &our_descriptors[our_descriptor_number];
     parse_our_descriptor();
     set_mapping_from_config();
@@ -1091,7 +1092,7 @@ int main() {
             our_descriptor->main_loop_task();
         }
         if (need_to_persist_config) {
-            persist_config_return_code = persist_config();
+            persist_config_return_code = persist_config_pb();
             need_to_persist_config = false;
         }
 

@@ -23,6 +23,7 @@
 
 #include "activity_led.h"
 #include "config.h"
+#include "config_pb.h"
 #include "crc.h"
 #include "descriptor_parser.h"
 #include "globals.h"
@@ -175,7 +176,7 @@ int main() {
     adc_pins_init();
 #endif
     tick_init();
-    load_config(FLASH_CONFIG_IN_MEMORY);
+    config_pb_init(FLASH_CONFIG_IN_MEMORY);
     our_descriptor = &our_descriptors[our_descriptor_number];
     parse_our_descriptor();
     set_mapping_from_config();
@@ -249,7 +250,7 @@ int main() {
         }
         send_out_report();
         if (need_to_persist_config) {
-            persist_config_return_code = persist_config();
+            persist_config_return_code = persist_config_pb();
             need_to_persist_config = false;
         }
 

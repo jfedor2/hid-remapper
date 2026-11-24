@@ -9,3 +9,6 @@
 	path = firmware/Pico-PIO-USB
 	url = https://github.com/jfedor2/Pico-PIO-USB
 	branch = hid-remapper
+[submodule "firmware/nanopb"]
+	path = firmware/nanopb
+	url = https://github.com/nanopb/nanopb
