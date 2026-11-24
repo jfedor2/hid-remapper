@@ -36,6 +36,7 @@ Everything else is a blob transfer. A blob id selects what's transferred: `0` = 
 | `WRITE_CHUNK` | 33 | `u32 offset, u8 len, u8 data[52]` | `u8 status` |
 | `WRITE_COMMIT` | 34 | `u32 crc32, u8 flags` (bit 0: persist) | `u8 status` |
 | `PERSIST` | 35 | | `u8 status` |
+| `REBOOT` | 36 | | none (the device restarts after about 100 ms) |
 
 All values are little-endian. Action commands have no response.
 
@@ -106,4 +107,13 @@ Nothing else is needed to keep an applied-but-not-persisted config from loading 
 
 ### Hardware config
 
-`HardwareConfig` holds the pin overrides. It's stored apart from `Config`, so a shared or loaded config never carries one board's pins to another board, and resetting or loading a config doesn't touch it. It has two 4 KB sectors at 992 KB and 996 KB, used A/B, with the same layout as the config slots and magic `'HRH1'`.
+`HardwareConfig` holds the pin overrides. It's stored apart from `Config`, so a shared or loaded config never carries one board's pins to another board, and resetting or loading a config doesn't touch it. It's implemented in `firmware/src/hardware_config.cc`, only in the single variant. The web config tool has a page of its own for it, `hardware.html`.
+
+- **What can be overridden:** the PIO-USB host ports' D+ pins (D− is always D+ + 1; up to `DeviceInfo.max_usb_host_ports`, which is `PIO_USB_ROOT_PORT_CNT`), the VBUS enable pin and its polarity, and the activity LED pin and inversion. A message with any of the other fields (UART, I2C, WS2812) is rejected with `INVALID` rather than silently ignored.
+- **Storage:** two 4 KB sectors at 992 KB and 996 KB, used A/B, with the same slot code and layout as the config (header page, then data) and magic `'HRH1'`. A commit is one sector erase and two page programs.
+- **Writing:** the commit always persists, whatever the flag says. The new pins only take effect after a restart, because PIO-USB and the LED are set up at boot, so there's a `REBOOT` command. `DeviceInfo.hardware_effective` shows the pins in use, `hardware_defaults` the build's own.
+- **Only differences are stored:** the hardware page writes only the fields that differ from the build defaults, so the others keep following the build.
+- **Validation on commit:** pins must be below 30 (and fit the 32-bit GPIO masks), no pin may be used twice (each port's D− counts), there must be 1 to `max_usb_host_ports` ports, and none may be a debug UART pin. Overrides must name the running build in `board`. Anything else is rejected with `INVALID`.
+- **At boot:** overrides are loaded before anything uses the pins (the GPIO mask, `board_init()`, PIO-USB). Overrides whose `board` doesn't match the running build, or that don't validate, are ignored but not erased, so flashing the original build back restores them. Pins the overrides free up become available for GPIO mappings.
+- **Reset:** writing an empty `HardwareConfig` (length 0) removes all overrides.
+- **Recovery:** bad pins can't lock the user out. The config interface is on the native USB port, which no override touches, and BOOTSEL always works. The hardware page says so in its warning.

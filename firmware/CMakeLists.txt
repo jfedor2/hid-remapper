@@ -79,7 +79,14 @@ function(add_config_proto TARGET VARIANT)
         ${NANOPB_PATH}/pb_encode.c
     )
     target_include_directories(${TARGET} PRIVATE ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH})
+    target_link_libraries(${TARGET} hardware_watchdog)
     add_dependencies(${TARGET} config_proto_gen)
+endfunction()
+
+# Pin overrides (HardwareConfig), only in the single variant.
+function(add_hardware_config TARGET)
+    target_compile_definitions(${TARGET} PRIVATE HW_PIN_OVERRIDES=1)
+    target_sources(${TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/hardware_config.cc)
 endfunction()
 
 add_compile_options(-Wall)
@@ -145,6 +152,7 @@ pico_set_binary_type(remapper copy_to_ram)
 pico_add_linker_script_override_path(remapper ${CMAKE_CURRENT_LIST_DIR}/linker_single FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper)
 add_config_proto(remapper SINGLE)
+add_hardware_config(remapper)
 pico_add_extra_outputs(remapper)
 
 

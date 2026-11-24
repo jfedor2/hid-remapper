@@ -8,6 +8,9 @@
 #include "pico/time.h"
 
 #include "descriptor_parser.h"
+#ifdef HW_PIN_OVERRIDES
+#include "hardware_config.h"
+#endif
 #include "interval_override.h"
 #include "out_report.h"
 #include "remapper.h"
@@ -23,7 +26,11 @@ static repeating_timer_t sof_timer;
 
 void extra_init() {
     pio_usb_configuration_t pio_cfg = PIO_USB_DEFAULT_CONFIG;
+#ifdef HW_PIN_OVERRIDES
+    pio_cfg.pin_dp = hw_effective.usb_dp_pins[0];
+#else
     pio_cfg.pin_dp = PICO_DEFAULT_PIO_USB_DP_PIN;
+#endif
     pio_cfg.skip_alarm_pool = true;
     tuh_configure(BOARD_TUH_RHPORT, TUH_CFGID_RPI_PIO_USB_CONFIGURATION, &pio_cfg);
     add_repeating_timer_us(-1000, manual_sof, NULL, &sof_timer);
@@ -31,6 +38,25 @@ void extra_init() {
 }
 
 uint32_t get_gpio_valid_pins_mask() {
+#ifdef HW_PIN_OVERRIDES
+    uint32_t used = 0;
+#ifdef PICO_DEFAULT_UART_TX_PIN
+    used |= 1u << PICO_DEFAULT_UART_TX_PIN;
+#endif
+#ifdef PICO_DEFAULT_UART_RX_PIN
+    used |= 1u << PICO_DEFAULT_UART_RX_PIN;
+#endif
+    for (int i = 0; i < hw_effective.usb_port_count; i++) {
+        used |= 3u << hw_effective.usb_dp_pins[i];  // D+ and D-
+    }
+    if (hw_effective.vbus_enable_pin >= 0) {
+        used |= 1u << hw_effective.vbus_enable_pin;
+    }
+    if (hw_effective.activity_led_pin >= 0) {
+        used |= 1u << hw_effective.activity_led_pin;
+    }
+    return GPIO_VALID_PINS_BASE & ~used;
+#else
     return GPIO_VALID_PINS_BASE & ~(
 #ifdef PICO_DEFAULT_UART_TX_PIN
                                       (1 << PICO_DEFAULT_UART_TX_PIN) |
@@ -52,6 +78,7 @@ uint32_t get_gpio_valid_pins_mask() {
 #endif
                                       (1 << PICO_DEFAULT_PIO_USB_DP_PIN) |
                                       (1 << (PICO_DEFAULT_PIO_USB_DP_PIN + 1)));
+#endif
 }
 
 static bool reports_received;
@@ -74,9 +101,13 @@ void flash_b_side() {
 uint8_t get_hub_port(uint8_t dev_addr) {
     tuh_bus_info_t bus_info;
     tuh_bus_info_get(dev_addr, &bus_info);
-#ifdef PICO_DEFAULT_PIO_USB_DP_PIN2
     // Devices plugged directly into one of the PIO-USB ports (rhport 1, 2, ...)
     // get hub_port 1, 2, ..., as if they were plugged into a hub.
+#ifdef HW_PIN_OVERRIDES
+    if ((hw_effective.usb_port_count > 1) && (bus_info.hub_addr == 0)) {
+        return bus_info.rhport;
+    }
+#elif defined(PICO_DEFAULT_PIO_USB_DP_PIN2)
     if (bus_info.hub_addr == 0) {
         return bus_info.rhport;
     }

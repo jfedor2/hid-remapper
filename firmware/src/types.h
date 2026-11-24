@@ -39,6 +39,7 @@ enum class ConfigCommand : int8_t {
     WRITE_CHUNK = 33,
     WRITE_COMMIT = 34,
     PERSIST = 35,
+    REBOOT = 36,
 };
 
 // Coarse class of the top-level collection a usage is in. Only used to stop

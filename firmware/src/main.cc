@@ -24,6 +24,9 @@
 #include "activity_led.h"
 #include "config.h"
 #include "config_pb.h"
+#ifdef HW_PIN_OVERRIDES
+#include "hardware_config.h"
+#endif
 #include "crc.h"
 #include "descriptor_parser.h"
 #include "globals.h"
@@ -168,6 +171,9 @@ uint64_t get_unique_id() {
 
 int main() {
     my_mutexes_init();
+#ifdef HW_PIN_OVERRIDES
+    hardware_config_init();
+#endif
     gpio_pins_init();
 #ifdef I2C_ENABLED
     our_i2c_init();
@@ -181,8 +187,14 @@ int main() {
     parse_our_descriptor();
     set_mapping_from_config();
     board_init();
+#ifdef HW_PIN_OVERRIDES
+    hardware_config_apply_board();
+#endif
     extra_init();
     tusb_init();
+#ifdef HW_PIN_OVERRIDES
+    hardware_config_add_host_ports();
+#else
 #ifdef PICO_DEFAULT_PIO_USB_DP_PIN2
     pio_usb_host_add_port(PICO_DEFAULT_PIO_USB_DP_PIN2, PIO_USB_PINOUT_DPDM);
 #endif
@@ -191,6 +203,7 @@ int main() {
 #endif
 #ifdef PICO_DEFAULT_PIO_USB_DP_PIN4
     pio_usb_host_add_port(PICO_DEFAULT_PIO_USB_DP_PIN4, PIO_USB_PINOUT_DPDM);
+#endif
 #endif
     stdio_init_all();
 

@@ -6,6 +6,9 @@
 #   pb_config.py get                  print the config as JSON
 #   pb_config.py set [--no-persist]   write the config from JSON on stdin
 #   pb_config.py persist              persist the running config
+#   pb_config.py hw-get               print the stored hardware config (pin overrides)
+#   pb_config.py hw-set               write the hardware config from JSON on stdin
+#   pb_config.py reboot               reboot the device
 #
 # Needs protoc and the Python protobuf module: config_pb2 is generated from
 # proto/config.proto on the fly.
@@ -40,9 +43,11 @@ WRITE_BEGIN = 32
 WRITE_CHUNK = 33
 WRITE_COMMIT = 34
 PERSIST = 35
+REBOOT = 36
 
 BLOB_CONFIG = 0
 BLOB_DEVICE_INFO = 1
+BLOB_HARDWARE_CONFIG = 2
 
 STATUS = {
     0: "UNKNOWN",
@@ -149,6 +154,9 @@ def main():
     s = sub.add_parser("set")
     s.add_argument("--no-persist", action="store_true")
     sub.add_parser("persist")
+    sub.add_parser("hw-get")
+    sub.add_parser("hw-set")
+    sub.add_parser("reboot")
     args = parser.parse_args()
 
     pb = load_config_pb2()
@@ -170,6 +178,15 @@ def main():
     elif args.cmd == "persist":
         r = device.command(PERSIST)
         device.check_status(r, "PERSIST")
+    elif args.cmd == "hw-get":
+        hw = pb.HardwareConfig()
+        hw.ParseFromString(device.read_blob(BLOB_HARDWARE_CONFIG))
+        print(json_format.MessageToJson(hw, preserving_proto_field_name=True))
+    elif args.cmd == "hw-set":
+        hw = json_format.Parse(sys.stdin.read(), pb.HardwareConfig())
+        device.write_blob(BLOB_HARDWARE_CONFIG, hw.SerializeToString(), True)
+    elif args.cmd == "reboot":
+        device.command(REBOOT, response=False)
 
 
 if __name__ == "__main__":

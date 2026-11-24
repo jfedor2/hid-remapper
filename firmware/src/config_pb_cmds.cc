@@ -4,12 +4,16 @@
 #include <cstdio>
 #include <cstring>
 
+#include <hardware/watchdog.h>
 #include <pb_encode.h>
 
 #include "config.pb.h"
 #include "config_pb.h"
 #include "crc.h"
 #include "globals.h"
+#ifdef HW_PIN_OVERRIDES
+#include "hardware_config.h"
+#endif
 #include "our_descriptor.h"
 #include "platform.h"
 #include "remapper.h"
@@ -48,6 +52,23 @@ static uint32_t read_crc = 0;
 static uint32_t read_offset = 0;
 
 static uint8_t device_info_buf[DEVICE_INFO_MAX_SIZE];
+
+// Which blob the write in progress is for.
+static BlobId write_blob = BlobId::CONFIG;
+
+// The slots a blob is stored in, or nullptr if this build doesn't have it.
+static SlotPair* blob_slots(BlobId blob) {
+    switch (blob) {
+        case BlobId::CONFIG:
+            return &config_slots();
+#ifdef HW_PIN_OVERRIDES
+        case BlobId::HARDWARE_CONFIG:
+            return &hardware_slots();
+#endif
+        default:
+            return nullptr;
+    }
+}
 
 static uint32_t get_u32(const uint8_t* p) {
     uint32_t v;
@@ -129,6 +150,14 @@ static bool encode_device_info(uint32_t* length) {
     if (REMAPPER_VARIANT == hid_remapper_Variant_VARIANT_BLUETOOTH) {
         info.features[info.features_count++] = hid_remapper_Feature_FEATURE_PAIRING;
     }
+#ifdef HW_PIN_OVERRIDES
+    info.features[info.features_count++] = hid_remapper_Feature_FEATURE_HARDWARE_CONFIG;
+    info.has_hardware_defaults = true;
+    hardware_config_to_message(hw_defaults, &info.hardware_defaults);
+    info.has_hardware_effective = true;
+    hardware_config_to_message(hw_effective, &info.hardware_effective);
+    info.max_usb_host_ports = hardware_config_max_usb_ports();
+#endif
 
     info.max_config_size = config_slots().max_length();
     info.layer_count = NLAYERS;
@@ -186,11 +215,16 @@ static void read_begin(BlobId blob) {
     read_crc = 0;
 
     switch (blob) {
-        case BlobId::CONFIG: {
-            SlotPair& slots = config_slots();
-            read_data = slots.running_data();
-            read_length = slots.running_length();
-            read_crc = slots.running_crc();
+        case BlobId::CONFIG:
+        case BlobId::HARDWARE_CONFIG: {
+            SlotPair* slots = blob_slots(blob);
+            if (slots == nullptr) {
+                status = Status::BAD_BLOB_ID;
+                break;
+            }
+            read_data = slots->running_data();
+            read_length = slots->running_length();
+            read_crc = slots->running_crc();
             status = Status::OK;
             break;
         }
@@ -223,7 +257,33 @@ static void reload_running_config() {
     reset_state();
 }
 
+// Hardware config only takes effect at boot, so it's always persisted.
+static void write_commit_hardware(uint32_t crc) {
+#ifdef HW_PIN_OVERRIDES
+    SlotPair& slots = hardware_slots();
+    StorageResult r = slots.write_finish(crc);
+    if (r != StorageResult::OK) {
+        status = from_storage(r);
+        slots.abort();
+        return;
+    }
+    if (!hardware_config_valid(slots.written_data(), slots.written_length())) {
+        status = Status::INVALID;
+        slots.abort();
+        return;
+    }
+    status = from_storage(slots.commit(true));
+#else
+    status = Status::BAD_BLOB_ID;
+#endif
+}
+
 static void write_commit(uint32_t crc, uint8_t flags) {
+    if (write_blob == BlobId::HARDWARE_CONFIG) {
+        write_commit_hardware(crc);
+        return;
+    }
+
     SlotPair& slots = config_slots();
 
     StorageResult r = slots.write_finish(crc);
@@ -264,12 +324,14 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
         case ConfigCommand::WRITE_BEGIN: {
             BlobId blob = (BlobId) data[0];
             uint32_t length = get_u32(data + 1);
+            SlotPair* slots = blob_slots(blob);
             if (blob == BlobId::DEVICE_INFO) {
                 status = Status::READ_ONLY;
-            } else if (blob != BlobId::CONFIG) {
+            } else if (slots == nullptr) {
                 status = Status::BAD_BLOB_ID;
             } else {
-                status = from_storage(config_slots().write_begin(length));
+                write_blob = blob;
+                status = from_storage(slots->write_begin(length));
             }
             return true;
         }
@@ -280,7 +342,7 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
             if (len > WRITE_CHUNK_MAX) {
                 status = Status::INVALID;
             } else {
-                status = from_storage(config_slots().write_chunk(offset, data + 5, len));
+                status = from_storage(blob_slots(write_blob)->write_chunk(offset, data + 5, len));
             }
             return true;
         }
@@ -291,6 +353,11 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
 
         case ConfigCommand::PERSIST:
             status = from_storage(config_slots().persist_running());
+            return true;
+
+        case ConfigCommand::REBOOT:
+            // after a moment, so the host gets to finish the request
+            watchdog_reboot(0, 0, 100);
             return true;
 
         default:

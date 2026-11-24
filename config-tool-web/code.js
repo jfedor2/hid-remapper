@@ -1,6 +1,8 @@
 import crc32 from './crc.js';
 import usages from './usages.js';
 import examples from './examples.js';
+import * as pbdev from './pb_device.js';
+import { BLOB_CONFIG, BLOB_DEVICE_INFO, READ_BEGIN, SUPPORTED_COMPAT_VERSION, sleep } from './pb_device.js';
 
 const REPORT_ID_CONFIG = 100;
 const REPORT_ID_MONITOR = 101;
@@ -34,34 +36,6 @@ const CLEAR_BONDS = 13;
 const FLASH_B_SIDE = 14;
 const SET_MONITOR_ENABLED = 22;
 
-// Protobuf config protocol.
-const PB_FRAMING_VERSION = 19;
-const PB_REPORT_SIZE = 63;
-const PB_RESPONSE_DATA_SIZE = PB_REPORT_SIZE - 4;
-const PB_WRITE_CHUNK_MAX = 52;
-const READ_BEGIN = 30;
-const READ_CHUNK = 31;
-const WRITE_BEGIN = 32;
-const WRITE_CHUNK = 33;
-const WRITE_COMMIT = 34;
-const BLOB_CONFIG = 0;
-const BLOB_DEVICE_INFO = 1;
-const PB_STATUS_OK = 1;
-const PB_STATUS_MESSAGES = {
-    0: 'no status',
-    2: 'bad blob id',
-    3: 'configuration too big',
-    4: 'bad offset',
-    5: 'CRC mismatch',
-    6: 'the device rejected the configuration',
-    7: 'invalid request',
-    8: 'read-only',
-    9: 'nothing to persist',
-    10: 'flash not writable',
-    11: 'bad command',
-};
-// DeviceInfo.compat_version values this config tool works with.
-const SUPPORTED_COMPAT_VERSION = 1;
 
 const ops = {
     "PUSH": 0,
@@ -127,7 +101,7 @@ const expr_re = /((?:\/\*.*?\*\/)?)((?:(?!\/\*).)*)/gs;
 
 let device = null;
 let device_info = null;
-const pb_types_promise = load_pb_types();
+const pb_types_promise = pbdev.pb_types;
 let source_modal = null;
 let target_modal = null;
 let extra_usages = { 'source': [], 'target': [] };
@@ -815,115 +789,22 @@ async function read_legacy_response_version() {
     return data.getUint8(0);
 }
 
-// Protobuf config protocol.
+// Protobuf config protocol on the device we have open.
 
-async function load_pb_types() {
-    // keepCase: use the field names from the .proto, not camelCase versions
-    const root = await new protobuf.Root().load('config.proto', { keepCase: true });
-    return {
-        'Config': root.lookupType('hid_remapper.Config'),
-        'DeviceInfo': root.lookupType('hid_remapper.DeviceInfo'),
-        'ExprOp': root.lookupEnum('hid_remapper.ExprOp'),
-        'Feature': root.lookupEnum('hid_remapper.Feature'),
-    };
+async function pb_command(command, payload) {
+    return await pbdev.pb_command(device, command, payload);
 }
 
-function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function u32le(value) {
-    let bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value, true);
-    return bytes;
-}
-
-function concat_bytes(...parts) {
-    const result = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
-    let pos = 0;
-    for (const part of parts) {
-        result.set(part, pos);
-        pos += part.length;
-    }
-    return result;
-}
-
-async function pb_command(command, payload = new Uint8Array(0)) {
-    let buffer = new ArrayBuffer(PB_REPORT_SIZE);
-    let bytes = new Uint8Array(buffer);
-    bytes[0] = PB_FRAMING_VERSION;
-    bytes[1] = command;
-    bytes.set(payload, 2);
-    let dataview = new DataView(buffer);
-    dataview.setUint32(PB_RESPONSE_DATA_SIZE, crc32(dataview, PB_RESPONSE_DATA_SIZE), true);
-
-    await device.sendFeatureReport(REPORT_ID_CONFIG, buffer);
-}
-
-// Response to the last command: PB_RESPONSE_DATA_SIZE bytes.
-async function pb_response(attempts = 10) {
-    let delay = 2;
-    while (true) {
-        const data_with_report_id = await device.receiveFeatureReport(REPORT_ID_CONFIG);
-        const data = new DataView(data_with_report_id.buffer, data_with_report_id.byteOffset + 1);
-        if (data.byteLength >= PB_REPORT_SIZE) {
-            if (data.getUint32(PB_RESPONSE_DATA_SIZE, true) != crc32(data, PB_RESPONSE_DATA_SIZE)) {
-                throw new Error('CRC error.');
-            }
-            return new Uint8Array(data.buffer, data.byteOffset, PB_RESPONSE_DATA_SIZE);
-        }
-        if ((--attempts) <= 0) {
-            throw new Error('No response from the device.');
-        }
-        await sleep(delay);
-        delay *= 2;
-    }
-}
-
-async function pb_request(command, payload) {
-    await pb_command(command, payload);
-    return await pb_response();
-}
-
-function pb_check_status(response, what) {
-    if (response[0] != PB_STATUS_OK) {
-        throw new Error(what + ' failed: ' + (PB_STATUS_MESSAGES[response[0]] ?? ('status ' + response[0])) + '.');
-    }
+async function pb_response(attempts) {
+    return await pbdev.pb_response(device, attempts);
 }
 
 async function read_blob(blob) {
-    const r = await pb_request(READ_BEGIN, Uint8Array.of(blob));
-    pb_check_status(r, 'Reading from the device');
-    const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
-    const length = view.getUint32(1, true);
-    const crc = view.getUint32(5, true);
-
-    let data = new Uint8Array(length);
-    for (let offset = 0; offset < length; offset += PB_RESPONSE_DATA_SIZE) {
-        const chunk = await pb_request(READ_CHUNK, u32le(offset));
-        data.set(chunk.subarray(0, Math.min(PB_RESPONSE_DATA_SIZE, length - offset)), offset);
-    }
-
-    if (crc32(new DataView(data.buffer), length) != crc) {
-        throw new Error('CRC error.');
-    }
-    return data;
+    return await pbdev.read_blob(device, blob);
 }
 
 async function write_blob(blob, data, persist) {
-    pb_check_status(
-        await pb_request(WRITE_BEGIN, concat_bytes(Uint8Array.of(blob), u32le(data.length))),
-        'Saving to the device');
-    for (let offset = 0; offset < data.length; offset += PB_WRITE_CHUNK_MAX) {
-        const chunk = data.subarray(offset, offset + PB_WRITE_CHUNK_MAX);
-        pb_check_status(
-            await pb_request(WRITE_CHUNK, concat_bytes(u32le(offset), Uint8Array.of(chunk.length), chunk)),
-            'Saving to the device');
-    }
-    const crc = crc32(new DataView(data.buffer, data.byteOffset, data.length), data.length);
-    pb_check_status(
-        await pb_request(WRITE_COMMIT, concat_bytes(u32le(crc), Uint8Array.of(persist ? 1 : 0))),
-        'Saving to the device');
+    return await pbdev.write_blob(device, blob, data, persist);
 }
 
 function clear_error() {
