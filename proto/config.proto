@@ -1,0 +1,247 @@
+// HID Remapper configuration schema.
+//
+// One Config message is both the persisted config (in flash) and what the
+// configuration tools read and write over the config interface, transferred
+// as a whole. DeviceInfo is a separate read-only message.
+// HardwareConfig is stored separately from Config, so that sharing a config
+// never carries one board's pin overrides to another board.
+//
+// Compatibility rules:
+// - Never reuse or renumber a field. Remove fields by reserving their numbers.
+// - New fields must be safe to ignore by firmware that doesn't know them,
+//   or be gated by a Feature the device reports in DeviceInfo.
+// - Settings are `optional`: absent means "firmware default", which is not
+//   always zero (proto3 can't express non-zero defaults).
+// - Field numbers 1-15 encode in one byte; they go to the most frequent fields.
+
+syntax = "proto3";
+
+package hid_remapper;
+
+message Config {
+    repeated Mapping mappings = 1;
+    repeated Macro macros = 2;
+    repeated Expression expressions = 3;
+    repeated Quirk quirks = 4;
+
+    optional uint32 unmapped_passthrough_layer_mask = 5;
+    optional uint32 partial_scroll_timeout_us = 6;
+    optional uint32 tap_hold_threshold_us = 7;
+    optional uint32 gpio_debounce_time_ms = 8;
+    optional uint32 interval_override = 9;      // 0 = don't override
+    optional uint32 our_descriptor_number = 10;  // index into DeviceInfo.our_descriptors
+    optional uint32 macro_entry_duration = 11;
+    optional bool ignore_auth_dev_inputs = 12;
+    optional uint32 gpio_output_mode = 13;
+    optional bool normalize_gamepad_inputs = 14;
+}
+
+message Mapping {
+    // Usages are page << 16 | id. fixed32 because most of them have a non-zero
+    // page and would take 4-5 bytes as varints.
+    fixed32 source_usage = 1;
+    fixed32 target_usage = 2;
+    optional sint32 scaling = 3;  // * 1000, absent = 1000
+    uint32 layer_mask = 4;
+    bool sticky = 5;
+    bool tap = 6;
+    bool hold = 7;
+    uint32 source_port = 8;  // 0 = any
+    uint32 target_port = 9;  // 0 = all
+
+    // Top-level collection (page << 16 | id) the source input must come from,
+    // e.g. 0x00010002 (Mouse) or 0x00010005 (Game Pad). Absent = any, which
+    // is what mappings did before this field existed.
+    // Gated by Feature.SOURCE_COLLECTION.
+    optional fixed32 source_collection = 10;
+}
+
+message Macro {
+    uint32 index = 1;  // which macro slot; empty macros are omitted
+    repeated MacroEntry entries = 2;
+}
+
+// Usages pressed together in one step of a macro.
+message MacroEntry {
+    repeated fixed32 usages = 1 [packed = true];
+}
+
+message Expression {
+    uint32 index = 1;  // which expression slot; empty expressions are omitted
+    repeated ExprOp ops = 2 [packed = true];
+    // One value per PUSH/PUSH_USAGE op, in order.
+    repeated fixed32 operands = 3 [packed = true];
+}
+
+message Quirk {
+    uint32 vendor_id = 1;
+    uint32 product_id = 2;
+    uint32 interface = 3;
+    uint32 report_id = 4;
+    fixed32 usage = 5;
+    uint32 bitpos = 6;
+    uint32 size = 7;
+    bool relative = 8;
+    bool is_signed = 9;
+}
+
+// Read-only. The tools use it to adapt instead of hardcoding constants.
+message DeviceInfo {
+    // Bumped only on deliberate breaking changes. A config tool supports a
+    // range of these and tells the user to use another tool version otherwise.
+    uint32 compat_version = 1;
+    string firmware_version = 2;
+    Platform platform = 3;
+    Variant variant = 4;
+    string board = 5;
+    repeated Feature features = 6 [packed = true];
+
+    uint32 max_config_size = 7;  // encoded Config size limit, in bytes
+    uint32 layer_count = 8;
+    uint32 macro_count = 9;
+    uint32 expression_count = 10;
+
+    repeated string our_descriptors = 11;  // names, indexed by our_descriptor_number
+    repeated UsageRange our_usages = 12;
+    repeated UsageRange their_usages = 13;  // inputs of currently connected devices
+
+    // The build's own pin assignments (every field set) and the ones in use
+    // after applying the stored HardwareConfig overrides.
+    HardwareConfig hardware_defaults = 14;
+    HardwareConfig hardware_effective = 15;
+}
+
+// Pin overrides, so that a generic build can run on a board we don't have a
+// build for. Every field is optional: absent means the build's default.
+// Pins are GPIO numbers; -1 means "none" (e.g. no LED).
+//
+// Overrides only apply if `board` matches the running build's board name.
+// After flashing a different build, stored overrides are ignored, because
+// they were written against another build's defaults.
+//
+// Not everything that differs between board headers can be here: boot stage 2,
+// flash clock divider, XOSC startup delay and flash size are all used before
+// main() or at build time.
+message HardwareConfig {
+    string board = 1;  // build the overrides were written for (DeviceInfo.board)
+
+    // PIO-USB host ports. D- is always D+ + 1.
+    optional UsbHostPorts usb_host_ports = 2;
+    optional sint32 vbus_enable_pin = 3;
+    optional bool vbus_enable_active_high = 4;
+
+    optional sint32 activity_led_pin = 5;
+    optional bool activity_led_inverted = 6;
+    optional sint32 ws2812_pin = 7;
+
+    // A<->B link (dual variant) or serial mouse input (serial variant). Pins
+    // must be valid uart1 functions.
+    optional sint32 uart_tx_pin = 8;
+    optional sint32 uart_rx_pin = 9;
+    optional sint32 uart_cts_pin = 10;
+    optional sint32 uart_rts_pin = 11;
+
+    // Digipot board (MCP4651).
+    optional sint32 i2c_sda_pin = 12;
+    optional sint32 i2c_scl_pin = 13;
+}
+
+// Wrapped so that "override with this list" (including an empty one) can be
+// told apart from "use the build default".
+message UsbHostPorts {
+    repeated uint32 dp_pins = 1 [packed = true];
+}
+
+message UsageRange {
+    fixed32 usage = 1;
+    uint32 count = 2;  // usage, usage + 1, ..., usage + count - 1
+    optional fixed32 collection = 3;  // top-level collection, if known
+}
+
+enum Platform {
+    PLATFORM_UNKNOWN = 0;
+    PLATFORM_RP2040 = 1;
+    PLATFORM_RP2350 = 2;
+    PLATFORM_NRF52840 = 3;
+}
+
+enum Variant {
+    VARIANT_UNKNOWN = 0;
+    VARIANT_SINGLE = 1;
+    VARIANT_DUAL = 2;
+    VARIANT_SERIAL = 3;
+    VARIANT_BLUETOOTH = 4;
+}
+
+// Optional capabilities. The config tool refuses (or warns) before writing a
+// config that uses something the device doesn't list, because firmware that
+// doesn't know a field silently ignores it.
+enum Feature {
+    FEATURE_UNKNOWN = 0;
+    FEATURE_SOURCE_COLLECTION = 1;
+    FEATURE_MONITOR = 2;
+    FEATURE_PAIRING = 3;
+    FEATURE_GPIO = 4;
+    FEATURE_MIDI = 5;
+    FEATURE_FLASH_B_SIDE = 6;
+    FEATURE_HARDWARE_CONFIG = 7;
+}
+
+// Same values as enum class Op in firmware/src/types.h.
+enum ExprOp {
+    PUSH = 0;
+    PUSH_USAGE = 1;
+    INPUT_STATE = 2;
+    ADD = 3;
+    MUL = 4;
+    EQ = 5;
+    TIME = 6;
+    MOD = 7;
+    GT = 8;
+    NOT = 9;
+    INPUT_STATE_BINARY = 10;
+    ABS = 11;
+    DUP = 12;
+    SIN = 13;
+    COS = 14;
+    DEBUG = 15;
+    AUTO_REPEAT = 16;
+    RELU = 17;
+    CLAMP = 18;
+    SCALING = 19;
+    LAYER_STATE = 20;
+    STICKY_STATE = 21;
+    TAP_STATE = 22;
+    HOLD_STATE = 23;
+    BITWISE_OR = 24;
+    BITWISE_AND = 25;
+    BITWISE_NOT = 26;
+    PREV_INPUT_STATE = 27;
+    PREV_INPUT_STATE_BINARY = 28;
+    STORE = 29;
+    RECALL = 30;
+    SQRT = 31;
+    ATAN2 = 32;
+    ROUND = 33;
+    PORT = 34;
+    DPAD = 35;
+    EOL = 36;
+    INPUT_STATE_FP32 = 37;
+    PREV_INPUT_STATE_FP32 = 38;
+    MIN = 39;
+    MAX = 40;
+    IFTE = 41;
+    DIV = 42;
+    SWAP = 43;
+    MONITOR = 44;
+    SIGN = 45;
+    SUB = 46;
+    PRINT_IF = 47;
+    TIME_SEC = 48;
+    LT = 49;
+    PLUGGED_IN = 50;
+    INPUT_STATE_SCALED = 51;
+    PREV_INPUT_STATE_SCALED = 52;
+    DEADZONE = 53;
+    DEADZONE2 = 54;
+}

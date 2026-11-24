@@ -1,0 +1,108 @@
+# Config transfer and storage
+
+How the configuration is stored on the device and how configuration tools read and write it. The firmware side is in `firmware/src/config_pb*.cc` and `config_storage.cc`, and `config-tool/pb_config.py` is a command-line client.
+
+The config is a single `Config` message ([config.proto](config.proto)). The firmware stores exactly the bytes it sends and receives. `DeviceInfo` is a separate read-only message. `HardwareConfig` (pin overrides) is stored apart from `Config`. Other commands are for actions.
+
+## Framing
+
+The config feature report on `REPORT_ID_CONFIG` is 63 bytes. With the report ID that makes 64, which fits TinyUSB's `CFG_TUD_HID_EP_BUFSIZE` and a single EP0 packet (a 64-byte report would be 65 and stall).
+
+| | bytes |
+|---|---|
+| framing version | 1 |
+| command | 1 |
+| data | 57 |
+| crc32 | 4 |
+
+Responses (GET_REPORT after a command) are `data[59] + crc32`.
+
+The framing version is 19. Firmware before the protobuf config had a 32-byte report whose first byte was the config version, up to 18, and the CRC at offset 28. The firmware tells the two apart by that first byte, not by the report length: when the descriptor says 63, Chrome on Windows pads shorter reports to 63 bytes, while Linux and macOS pass them through unchanged.
+
+- **Older tools with this firmware:** the old commands work as before.
+
+## Commands
+
+Action commands have the same ids as before the protobuf config: `RESET_INTO_BOOTSEL`, `SUSPEND`, `RESUME`, `PAIR_NEW_DEVICE`, `CLEAR_BONDS`, `FLASH_B_SIDE`, `SET_MONITOR_ENABLED`.
+
+Everything else is a blob transfer. A blob id selects what's transferred: `0` = Config (read/write), `1` = DeviceInfo (read-only), `2` = HardwareConfig (read/write).
+
+| command | id | request data | response data |
+|---|---|---|---|
+| `READ_BEGIN` | 30 | `u8 blob_id` | `u8 status, u32 length, u32 crc32` |
+| `READ_CHUNK` | 31 | `u32 offset` | `u8 data[59]` (the tool trims the last chunk using `length`); no response if the offset is past the end |
+| `WRITE_BEGIN` | 32 | `u8 blob_id, u32 length` | `u8 status` |
+| `WRITE_CHUNK` | 33 | `u32 offset, u8 len, u8 data[52]` | `u8 status` |
+| `WRITE_COMMIT` | 34 | `u32 crc32, u8 flags` (bit 0: persist) | `u8 status` |
+| `PERSIST` | 35 | | `u8 status` |
+
+All values are little-endian. Action commands have no response.
+
+- Status values: `0` UNKNOWN (so an all-zero response never reads as success), `1` OK, `2` BAD_BLOB_ID, `3` TOO_BIG, `4` BAD_OFFSET, `5` CRC_MISMATCH, `6` DECODE_ERROR (doesn't decode, or doesn't validate, e.g. an index out of range or an unsupported field), `7` INVALID, `8` READ_ONLY, `9` NOTHING_TO_PERSIST, `10` NOT_WRITABLE, `11` BAD_COMMAND (unknown command, or the report's CRC didn't match).
+- `DeviceInfo` is encoded into a 2 KB RAM buffer at `READ_BEGIN(1)`. If the usage lists don't fit, they're cut short and `usage_lists_truncated` is set.
+- `HardwareConfig` (blob id 2) is only in builds that support it (`FEATURE_HARDWARE_CONFIG`); others answer BAD_BLOB_ID.
+- `WRITE_CHUNK` offsets must be sequential, which is what lets the firmware program flash as the data arrives (see below).
+
+## Storage (RP2040/RP2350)
+
+### Flash layout
+
+The place in flash where firmware before the protobuf config kept its config (the "legacy config") is never written. If a user goes back to such firmware, it finds the config as it was before they upgraded. Changes made since then are lost.
+
+Two 16 KB slots sit at fixed offsets just below the 1 MB mark, not relative to the end of flash. The end of flash comes from `PICO_FLASH_SIZE_BYTES`, which is fixed at build time and can be wrong when a generic build runs on a board we don't know. The generic `pico` build assumes 2 MB, so on a 1 MB board an end-relative address would point past the end of the chip. 1 MB is therefore the minimum flash size.
+
+| region | offset from start of flash |
+|---|---|
+| firmware image | from 0 |
+| slot A | 960 KB … 976 KB |
+| slot B | 976 KB … 992 KB |
+| hardware config (two 4 KB sectors, A/B) | 992 KB … 1000 KB |
+| (free) | 1000 KB … 1 MB |
+
+Other things are at the end of flash: the BT flash bank (end − 12 KB … end − 4 KB), the legacy config (the last sector on RP2040, the one before it on RP2350) and the sector that the RP2350-E10 workaround wipes. On a 1 MB board they overlap only the free area above 1000 KB.
+
+At boot, the firmware compares `__flash_binary_end` with the start of slot A. If the image ever grows into the slots, the firmware refuses to write them and logs an error, rather than overwriting its own code.
+
+Each 16 KB slot is laid out like this:
+
+```
+page 0 (256 bytes): header
+    u32 magic      'HRC1'
+    u32 sequence
+    u32 length     of the encoded Config
+    u32 crc32      of the encoded Config
+    u32 header_crc32
+page 1 onwards: encoded Config, max 16384 - 256 bytes
+```
+
+A slot is valid only if its header page has been programmed and both CRCs match. A slot whose header page is erased (all 0xFF) is invalid.
+
+### No config buffer in RAM
+
+Flash itself is the staging buffer, and the running config always lives in one of the two slots:
+
+- **Write:** `WRITE_BEGIN` picks the slot that doesn't hold the persisted config. Call it the target slot. `WRITE_CHUNK` data collects in a 256-byte page buffer and is programmed into the target slot one page at a time, starting at page 1. Each 4 KB sector is erased the first time the data reaches it. The header page stays erased, so the target slot is invalid during the whole transfer.
+- **Commit:** `WRITE_COMMIT` computes the CRC by reading the data back from the memory-mapped flash, then decodes it with nanopb directly from there into a copy of the config. If that validates, the firmware swaps it in, calls `set_mapping_from_config()`, and makes the target slot the running slot. Then:
+  - **with the persist flag:** program the header page with `sequence = persisted sequence + 1`. The target slot becomes the persisted slot as well, and the one it replaced becomes the next write's target.
+  - **without it:** leave the header page erased. The running config lives in an unpersisted slot, and the next boot ignores it and loads the persisted one.
+- **`PERSIST`:** programs the header of the running slot, if that slot isn't persisted yet. The header page is erased, so it's a single page program with no erase and no retransfer.
+- **Read:** `READ_BEGIN(0)` returns the length and CRC of the running slot, and `READ_CHUNK` reads straight from flash. So tools get back exactly what was written.
+
+Nothing else is needed to keep an applied-but-not-persisted config from loading at boot: its header never gets written.
+
+**One catch:** after an unpersisted apply, the only slot a new write can use is the running one, because the other slot is the persisted config and must survive. If a later commit then fails, the running config's bytes are gone, so the device reloads the persisted config. That only happens on a failed commit right after an unpersisted apply.
+
+### Boot
+
+1. Load the valid slot with the higher sequence number, using wraparound comparison.
+2. If neither slot is valid but the legacy config is, import it, encode it, and write it to slot A with sequence 1.
+3. If there's nothing at all, use defaults. An empty `Config` message means all defaults, so nothing needs to be written. `READ_BEGIN` returns length 0 in this case.
+
+### Flash access
+
+- Erase and program run with interrupts disabled, except in the builds that run from RAM. A sector erase takes tens of milliseconds, so a transfer stalls input handling once per 4 KB, and a persisted commit adds one page program. This happens in the main loop, in the feature report callbacks.
+- The SDK's `flash_range_erase` and `flash_range_program` flush the XIP cache, so reading back right after programming is safe.
+
+### Hardware config
+
+`HardwareConfig` holds the pin overrides. It's stored apart from `Config`, so a shared or loaded config never carries one board's pins to another board, and resetting or loading a config doesn't touch it. It has two 4 KB sectors at 992 KB and 996 KB, used A/B, with the same layout as the config slots and magic `'HRH1'`.
