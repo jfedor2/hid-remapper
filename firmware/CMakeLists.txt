@@ -53,6 +53,7 @@ add_custom_command(
     COMMAND ${PROTOC}
         --plugin=protoc-gen-nanopb=${NANOPB_PATH}/generator/protoc-gen-nanopb
         -I${CONFIG_PROTO_DIR}
+        --nanopb_opt=-f${CONFIG_PROTO_DIR}/config.options
         --nanopb_out=${CONFIG_PROTO_GEN_DIR}
         ${CONFIG_PROTO_DIR}/config.proto
     DEPENDS ${CONFIG_PROTO_DIR}/config.proto ${CONFIG_PROTO_DIR}/config.options
@@ -60,9 +61,15 @@ add_custom_command(
 )
 add_custom_target(config_proto_gen DEPENDS ${CONFIG_PROTO_GEN_DIR}/config.pb.c ${CONFIG_PROTO_GEN_DIR}/config.pb.h)
 
-function(add_config_proto TARGET)
+function(add_config_proto TARGET VARIANT)
+    target_compile_definitions(${TARGET} PRIVATE
+        CONFIG_PB=1
+        REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_${VARIANT}
+        REMAPPER_BOARD="${PICO_BOARD}"
+    )
     target_sources(${TARGET} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/src/config_pb.cc
+        ${CMAKE_CURRENT_LIST_DIR}/src/config_pb_cmds.cc
         ${CMAKE_CURRENT_LIST_DIR}/src/config_storage.cc
         ${CMAKE_CURRENT_LIST_DIR}/src/storage_rp.cc
         ${CONFIG_PROTO_GEN_DIR}/config.pb.c
@@ -136,7 +143,7 @@ target_link_libraries(remapper
 pico_set_binary_type(remapper copy_to_ram)
 pico_add_linker_script_override_path(remapper ${CMAKE_CURRENT_LIST_DIR}/linker_single FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper)
-add_config_proto(remapper)
+add_config_proto(remapper SINGLE)
 pico_add_extra_outputs(remapper)
 
 
@@ -180,7 +187,7 @@ target_link_libraries(remapper_dual_a
 )
 pico_generate_pio_header(remapper_dual_a ${CMAKE_CURRENT_LIST_DIR}/src/pico_debug/swd.pio)
 add_fault_led(remapper_dual_a)
-add_config_proto(remapper_dual_a)
+add_config_proto(remapper_dual_a DUAL)
 pico_add_extra_outputs(remapper_dual_a)
 
 add_executable(remapper_dual_b
@@ -242,7 +249,7 @@ target_link_libraries(remapper_serial
     tinyusb_board
 )
 add_fault_led(remapper_serial)
-add_config_proto(remapper_serial)
+add_config_proto(remapper_serial SERIAL)
 pico_add_extra_outputs(remapper_serial)
 
 add_executable(flash_b_side
@@ -339,7 +346,7 @@ target_link_libraries(remapper_bt
 pico_set_binary_type(remapper_bt copy_to_ram)
 pico_add_linker_script_override_path(remapper_bt ${CMAKE_CURRENT_LIST_DIR}/linker_bt FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper_bt)
-add_config_proto(remapper_bt)
+add_config_proto(remapper_bt BLUETOOTH)
 pico_add_extra_outputs(remapper_bt)
 
 endif()

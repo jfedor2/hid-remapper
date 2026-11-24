@@ -45,6 +45,7 @@ extern std::vector<mapping_config11_t> config_mappings;
 extern uint8_t resolution_multiplier;
 
 #define NMACROS_8 8
+#define NLAYERS 4
 #define NMACROS 32
 extern std::vector<std::vector<uint32_t>> macros[NMACROS];
 

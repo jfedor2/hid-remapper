@@ -32,6 +32,13 @@ enum class ConfigCommand : int8_t {
     CLEAR_QUIRKS = 23,
     ADD_QUIRK = 24,
     GET_QUIRK = 25,
+    // protobuf config (framing version 19)
+    READ_BEGIN = 30,
+    READ_CHUNK = 31,
+    WRITE_BEGIN = 32,
+    WRITE_CHUNK = 33,
+    WRITE_COMMIT = 34,
+    PERSIST = 35,
 };
 
 // Coarse class of the top-level collection a usage is in. Only used to stop

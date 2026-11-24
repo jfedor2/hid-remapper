@@ -23,4 +23,15 @@ bool apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot);
 
 SlotPair& config_slots();
 
+// Config interface commands with the protobuf framing (version byte 19, 63-byte
+// report, CRC at the end).
+#define CONFIG_PB_FRAMING_VERSION 19
+
+// Handles a blob transfer command. Returns false if it isn't one.
+bool config_pb_handle_command(ConfigCommand command, const uint8_t* data);
+// The commands that do something rather than transfer a blob.
+bool config_pb_is_action_command(ConfigCommand command);
+// Response to the last command, as a whole report. 0 if there is none.
+uint16_t config_pb_fill_response(ConfigCommand command, uint8_t* buffer, uint16_t reqlen);
+
 #endif

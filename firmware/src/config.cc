@@ -3,6 +3,9 @@
 #include <unordered_set>
 
 #include "config.h"
+#ifdef CONFIG_PB
+#include "config_pb.h"
+#endif
 #include "crc.h"
 #include "globals.h"
 #include "interval_override.h"
@@ -20,6 +23,9 @@ const uint8_t CONFIG_FLAG_GPIO_OUTPUT_MODE_BIT = 5;
 const uint8_t CONFIG_FLAG_NORMALIZE_GAMEPAD_INPUTS_BIT = 6;
 
 ConfigCommand last_config_command = ConfigCommand::NO_COMMAND;
+#ifdef CONFIG_PB
+static bool last_config_command_pb = false;
+#endif
 uint32_t requested_index = 0;
 uint32_t requested_secondary_index = 0;
 
@@ -828,6 +834,13 @@ void reset_resolution_multiplier() {
 }
 
 uint16_t handle_get_report1(uint8_t report_id, uint8_t* buffer, uint16_t reqlen) {
+#ifdef CONFIG_PB
+    if ((report_id == REPORT_ID_CONFIG) && last_config_command_pb) {
+        uint16_t len = config_pb_fill_response(last_config_command, buffer, reqlen);
+        last_config_command = ConfigCommand::NO_COMMAND;
+        return len;
+    }
+#endif
     if (report_id == REPORT_ID_CONFIG && reqlen >= CONFIG_SIZE) {
         get_feature_t* config_buffer = (get_feature_t*) buffer;
         memset(config_buffer, 0, sizeof(get_feature_t));
@@ -950,175 +963,203 @@ uint16_t handle_get_report1(uint8_t report_id, uint8_t* buffer, uint16_t reqlen)
         }
         config_buffer->crc32 = crc32((uint8_t*) config_buffer, CONFIG_SIZE - 4);
         last_config_command = ConfigCommand::NO_COMMAND;
-        return CONFIG_SIZE;
+        // Pad legacy responses to the size of the report.
+        uint16_t len = (reqlen < CONFIG_REPORT_SIZE) ? reqlen : CONFIG_REPORT_SIZE;
+        memset(buffer + CONFIG_SIZE, 0, len - CONFIG_SIZE);
+        return len;
     }
 
     return 0;
 }
 
+static void handle_config_command(ConfigCommand command, const uint8_t* data) {
+    switch (command) {
+        case ConfigCommand::NO_COMMAND:
+            break;
+        case ConfigCommand::RESET_INTO_BOOTSEL:
+            reset_to_bootloader();
+            break;
+        case ConfigCommand::SET_CONFIG: {
+            set_config_t* config = (set_config_t*) data;
+            unmapped_passthrough_layer_mask = config->unmapped_passthrough_layer_mask;
+            ignore_auth_dev_inputs = config->flags & (1 << CONFIG_FLAG_IGNORE_AUTH_DEV_INPUTS_BIT);
+            gpio_output_mode = !!(config->flags & (1 << CONFIG_FLAG_GPIO_OUTPUT_MODE_BIT));
+            normalize_gamepad_inputs = !!(config->flags & (1 << CONFIG_FLAG_NORMALIZE_GAMEPAD_INPUTS_BIT));
+            partial_scroll_timeout = config->partial_scroll_timeout;
+            tap_hold_threshold = config->tap_hold_threshold;
+            gpio_debounce_time = config->gpio_debounce_time_ms * 1000;
+            uint8_t prev_interval_override = interval_override;
+            interval_override = config->interval_override;
+            if (prev_interval_override != interval_override) {
+                interval_override_updated();
+            }
+            our_descriptor_number = config->our_descriptor_number;
+            if (our_descriptor_number >= NOUR_DESCRIPTORS) {
+                our_descriptor_number = 0;
+            }
+            macro_entry_duration = config->macro_entry_duration;
+            break;
+        }
+        case ConfigCommand::GET_CONFIG:
+            break;
+        case ConfigCommand::CLEAR_MAPPING:
+            config_mappings.clear();
+            break;
+        case ConfigCommand::ADD_MAPPING: {
+            mapping_config11_t* mapping_config = (mapping_config11_t*) data;
+            config_mappings.push_back(*mapping_config);
+            break;
+        }
+        case ConfigCommand::GET_MAPPING:
+        case ConfigCommand::GET_OUR_USAGES:
+        case ConfigCommand::GET_THEIR_USAGES:
+        case ConfigCommand::GET_QUIRK: {
+            get_indexed_t* get_indexed = (get_indexed_t*) data;
+            requested_index = get_indexed->requested_index;
+            break;
+        }
+        case ConfigCommand::PERSIST_CONFIG:
+            need_to_persist_config = true;
+            persist_config_return_code = PersistConfigReturnCode::UNKNOWN;
+            break;
+        case ConfigCommand::SUSPEND:
+            suspended = true;
+            break;
+        case ConfigCommand::RESUME:
+            resume_pending = true;
+            config_updated = true;
+            reset_state();
+            break;
+        case ConfigCommand::PAIR_NEW_DEVICE:
+            pair_new_device();
+            break;
+        case ConfigCommand::CLEAR_BONDS:
+            clear_bonds();
+            break;
+        case ConfigCommand::FLASH_B_SIDE:
+            flash_b_side();
+            break;
+        case ConfigCommand::CLEAR_MACROS:
+            my_mutex_enter(MutexId::MACROS);
+            for (int i = 0; i < NMACROS; i++) {
+                macros[i].clear();
+            }
+            my_mutex_exit(MutexId::MACROS);
+            break;
+        case ConfigCommand::APPEND_TO_MACRO: {
+            append_to_macro_t* append_to_macro = (append_to_macro_t*) data;
+            my_mutex_enter(MutexId::MACROS);
+            if (macros[append_to_macro->macro].empty()) {
+                macros[append_to_macro->macro].push_back({});
+            }
+            for (int i = 0; (i < MACRO_ITEMS_IN_PACKET) && (i < append_to_macro->nitems); i++) {
+                if (append_to_macro->usages[i] == 0) {
+                    macros[append_to_macro->macro].push_back({});
+                } else {
+                    macros[append_to_macro->macro].back().push_back(append_to_macro->usages[i]);
+                }
+            }
+            my_mutex_exit(MutexId::MACROS);
+            break;
+        }
+        case ConfigCommand::GET_MACRO: {
+            get_macro_t* get_macro = (get_macro_t*) data;
+            requested_index = get_macro->requested_macro;
+            requested_secondary_index = get_macro->requested_macro_item;
+            break;
+        }
+        case ConfigCommand::CLEAR_EXPRESSIONS:
+            my_mutex_enter(MutexId::EXPRESSIONS);
+            for (int i = 0; i < NEXPRESSIONS; i++) {
+                expressions[i].clear();
+            }
+            my_mutex_exit(MutexId::EXPRESSIONS);
+            break;
+        case ConfigCommand::APPEND_TO_EXPRESSION: {
+            append_to_expr_t* append_to_expr = (append_to_expr_t*) data;
+            if (append_to_expr->expr >= NEXPRESSIONS) {
+                break;
+            }
+            my_mutex_enter(MutexId::EXPRESSIONS);
+            uint8_t* ptr = append_to_expr->elem_data;
+            for (int i = 0; i < append_to_expr->nelems; i++) {
+                if (ptr > append_to_expr->elem_data + sizeof(append_to_expr->elem_data) - 1) {
+                    break;
+                }
+                Op op = (Op) *ptr;
+                ptr++;
+                if ((op == Op::PUSH) || (op == Op::PUSH_USAGE)) {
+                    if (ptr > append_to_expr->elem_data + sizeof(append_to_expr->elem_data) - sizeof(uint32_t)) {
+                        break;
+                    }
+                    uint32_t val = ((expr_val_t*) ptr)->val;
+                    ptr += sizeof(expr_val_t);
+                    expressions[append_to_expr->expr].push_back((expr_elem_t){
+                        .op = op,
+                        .val = val });
+                } else {
+                    expressions[append_to_expr->expr].push_back((expr_elem_t){ .op = op });
+                }
+            }
+            my_mutex_exit(MutexId::EXPRESSIONS);
+            break;
+        }
+        case ConfigCommand::GET_EXPRESSION: {
+            get_expr_t* get_expr = (get_expr_t*) data;
+            requested_index = get_expr->requested_expr;
+            requested_secondary_index = get_expr->requested_expr_elem;
+            break;
+        }
+        case ConfigCommand::SET_MONITOR_ENABLED: {
+            monitor_t* monitor = (monitor_t*) data;
+            set_monitor_enabled(monitor->enabled);
+            break;
+        }
+        case ConfigCommand::CLEAR_QUIRKS:
+            my_mutex_enter(MutexId::QUIRKS);
+            quirks.clear();
+            my_mutex_exit(MutexId::QUIRKS);
+            break;
+        case ConfigCommand::ADD_QUIRK: {
+            quirk_t* quirk = (quirk_t*) data;
+            my_mutex_enter(MutexId::QUIRKS);
+            quirks.push_back(*quirk);
+            my_mutex_exit(MutexId::QUIRKS);
+            break;
+        }
+        default:
+            last_config_command = ConfigCommand::INVALID_COMMAND;
+            break;
+    }
+}
+
 void handle_set_report1(uint8_t report_id, uint8_t const* buffer, uint16_t bufsize) {
+#ifdef CONFIG_PB
+    if ((report_id == REPORT_ID_CONFIG) && (bufsize >= CONFIG_REPORT_SIZE) && (buffer[0] == CONFIG_PB_FRAMING_VERSION)) {
+        last_config_command_pb = true;
+        if (!checksum_ok(buffer, CONFIG_REPORT_SIZE)) {
+            last_config_command = ConfigCommand::INVALID_COMMAND;
+            return;
+        }
+        ConfigCommand command = (ConfigCommand) buffer[1];
+        last_config_command = command;
+        if (config_pb_handle_command(command, buffer + 2)) {
+            return;
+        }
+        if (config_pb_is_action_command(command)) {
+            handle_config_command(command, buffer + 2);
+        } else {
+            last_config_command = ConfigCommand::INVALID_COMMAND;
+        }
+        return;
+    }
+    last_config_command_pb = false;
+#endif
     if (report_id == REPORT_ID_CONFIG && bufsize >= CONFIG_SIZE) {
         if (checksum_ok(buffer, CONFIG_SIZE) && command_version_ok(buffer)) {
             set_feature_t* config_buffer = (set_feature_t*) buffer;
             last_config_command = config_buffer->command;
-            switch (config_buffer->command) {
-                case ConfigCommand::NO_COMMAND:
-                    break;
-                case ConfigCommand::RESET_INTO_BOOTSEL:
-                    reset_to_bootloader();
-                    break;
-                case ConfigCommand::SET_CONFIG: {
-                    set_config_t* config = (set_config_t*) config_buffer->data;
-                    unmapped_passthrough_layer_mask = config->unmapped_passthrough_layer_mask;
-                    ignore_auth_dev_inputs = config->flags & (1 << CONFIG_FLAG_IGNORE_AUTH_DEV_INPUTS_BIT);
-                    gpio_output_mode = !!(config->flags & (1 << CONFIG_FLAG_GPIO_OUTPUT_MODE_BIT));
-                    normalize_gamepad_inputs = !!(config->flags & (1 << CONFIG_FLAG_NORMALIZE_GAMEPAD_INPUTS_BIT));
-                    partial_scroll_timeout = config->partial_scroll_timeout;
-                    tap_hold_threshold = config->tap_hold_threshold;
-                    gpio_debounce_time = config->gpio_debounce_time_ms * 1000;
-                    uint8_t prev_interval_override = interval_override;
-                    interval_override = config->interval_override;
-                    if (prev_interval_override != interval_override) {
-                        interval_override_updated();
-                    }
-                    our_descriptor_number = config->our_descriptor_number;
-                    if (our_descriptor_number >= NOUR_DESCRIPTORS) {
-                        our_descriptor_number = 0;
-                    }
-                    macro_entry_duration = config->macro_entry_duration;
-                    break;
-                }
-                case ConfigCommand::GET_CONFIG:
-                    break;
-                case ConfigCommand::CLEAR_MAPPING:
-                    config_mappings.clear();
-                    break;
-                case ConfigCommand::ADD_MAPPING: {
-                    mapping_config11_t* mapping_config = (mapping_config11_t*) config_buffer->data;
-                    config_mappings.push_back(*mapping_config);
-                    break;
-                }
-                case ConfigCommand::GET_MAPPING:
-                case ConfigCommand::GET_OUR_USAGES:
-                case ConfigCommand::GET_THEIR_USAGES:
-                case ConfigCommand::GET_QUIRK: {
-                    get_indexed_t* get_indexed = (get_indexed_t*) config_buffer->data;
-                    requested_index = get_indexed->requested_index;
-                    break;
-                }
-                case ConfigCommand::PERSIST_CONFIG:
-                    need_to_persist_config = true;
-                    persist_config_return_code = PersistConfigReturnCode::UNKNOWN;
-                    break;
-                case ConfigCommand::SUSPEND:
-                    suspended = true;
-                    break;
-                case ConfigCommand::RESUME:
-                    resume_pending = true;
-                    config_updated = true;
-                    reset_state();
-                    break;
-                case ConfigCommand::PAIR_NEW_DEVICE:
-                    pair_new_device();
-                    break;
-                case ConfigCommand::CLEAR_BONDS:
-                    clear_bonds();
-                    break;
-                case ConfigCommand::FLASH_B_SIDE:
-                    flash_b_side();
-                    break;
-                case ConfigCommand::CLEAR_MACROS:
-                    my_mutex_enter(MutexId::MACROS);
-                    for (int i = 0; i < NMACROS; i++) {
-                        macros[i].clear();
-                    }
-                    my_mutex_exit(MutexId::MACROS);
-                    break;
-                case ConfigCommand::APPEND_TO_MACRO: {
-                    append_to_macro_t* append_to_macro = (append_to_macro_t*) config_buffer->data;
-                    my_mutex_enter(MutexId::MACROS);
-                    if (macros[append_to_macro->macro].empty()) {
-                        macros[append_to_macro->macro].push_back({});
-                    }
-                    for (int i = 0; (i < MACRO_ITEMS_IN_PACKET) && (i < append_to_macro->nitems); i++) {
-                        if (append_to_macro->usages[i] == 0) {
-                            macros[append_to_macro->macro].push_back({});
-                        } else {
-                            macros[append_to_macro->macro].back().push_back(append_to_macro->usages[i]);
-                        }
-                    }
-                    my_mutex_exit(MutexId::MACROS);
-                    break;
-                }
-                case ConfigCommand::GET_MACRO: {
-                    get_macro_t* get_macro = (get_macro_t*) config_buffer->data;
-                    requested_index = get_macro->requested_macro;
-                    requested_secondary_index = get_macro->requested_macro_item;
-                    break;
-                }
-                case ConfigCommand::CLEAR_EXPRESSIONS:
-                    my_mutex_enter(MutexId::EXPRESSIONS);
-                    for (int i = 0; i < NEXPRESSIONS; i++) {
-                        expressions[i].clear();
-                    }
-                    my_mutex_exit(MutexId::EXPRESSIONS);
-                    break;
-                case ConfigCommand::APPEND_TO_EXPRESSION: {
-                    append_to_expr_t* append_to_expr = (append_to_expr_t*) config_buffer->data;
-                    if (append_to_expr->expr >= NEXPRESSIONS) {
-                        break;
-                    }
-                    my_mutex_enter(MutexId::EXPRESSIONS);
-                    uint8_t* ptr = append_to_expr->elem_data;
-                    for (int i = 0; i < append_to_expr->nelems; i++) {
-                        if (ptr > append_to_expr->elem_data + sizeof(append_to_expr->elem_data) - 1) {
-                            break;
-                        }
-                        Op op = (Op) *ptr;
-                        ptr++;
-                        if ((op == Op::PUSH) || (op == Op::PUSH_USAGE)) {
-                            if (ptr > append_to_expr->elem_data + sizeof(append_to_expr->elem_data) - sizeof(uint32_t)) {
-                                break;
-                            }
-                            uint32_t val = ((expr_val_t*) ptr)->val;
-                            ptr += sizeof(expr_val_t);
-                            expressions[append_to_expr->expr].push_back((expr_elem_t){
-                                .op = op,
-                                .val = val });
-                        } else {
-                            expressions[append_to_expr->expr].push_back((expr_elem_t){ .op = op });
-                        }
-                    }
-                    my_mutex_exit(MutexId::EXPRESSIONS);
-                    break;
-                }
-                case ConfigCommand::GET_EXPRESSION: {
-                    get_expr_t* get_expr = (get_expr_t*) config_buffer->data;
-                    requested_index = get_expr->requested_expr;
-                    requested_secondary_index = get_expr->requested_expr_elem;
-                    break;
-                }
-                case ConfigCommand::SET_MONITOR_ENABLED: {
-                    monitor_t* monitor = (monitor_t*) config_buffer->data;
-                    set_monitor_enabled(monitor->enabled);
-                    break;
-                }
-                case ConfigCommand::CLEAR_QUIRKS:
-                    my_mutex_enter(MutexId::QUIRKS);
-                    quirks.clear();
-                    my_mutex_exit(MutexId::QUIRKS);
-                    break;
-                case ConfigCommand::ADD_QUIRK: {
-                    quirk_t* quirk = (quirk_t*) config_buffer->data;
-                    my_mutex_enter(MutexId::QUIRKS);
-                    quirks.push_back(*quirk);
-                    my_mutex_exit(MutexId::QUIRKS);
-                    break;
-                }
-                default:
-                    last_config_command = ConfigCommand::INVALID_COMMAND;
-                    break;
-            }
+            handle_config_command(config_buffer->command, config_buffer->data);
         } else {
             last_config_command = ConfigCommand::INVALID_COMMAND;
         }

@@ -3,7 +3,15 @@
 
 #include <stdint.h>
 
+// Layout of the legacy config commands and responses.
 #define CONFIG_SIZE 32
+// Size of the config feature report. Builds with the protobuf config use a
+// longer report; legacy commands fit in it too.
+#ifdef CONFIG_PB
+#define CONFIG_REPORT_SIZE 63
+#else
+#define CONFIG_REPORT_SIZE CONFIG_SIZE
+#endif
 #define RESOLUTION_MULTIPLIER 120
 
 #define REPORT_ID_LEDS 98

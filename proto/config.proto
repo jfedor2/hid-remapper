@@ -109,6 +109,9 @@ message DeviceInfo {
     // after applying the stored HardwareConfig overrides.
     HardwareConfig hardware_defaults = 14;
     HardwareConfig hardware_effective = 15;
+
+    // our_usages/their_usages were cut short to fit the device's buffer.
+    bool usage_lists_truncated = 16;
 }
 
 // Pin overrides, so that a generic build can run on a board we don't have a

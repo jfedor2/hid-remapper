@@ -725,7 +725,7 @@ const uint8_t config_report_descriptor[] = {
     0x09, 0x20,              //   Usage (0x20)
     0x85, REPORT_ID_CONFIG,  //   Report ID (REPORT_ID_CONFIG)
     0x75, 0x08,              //   Report Size (8)
-    0x95, CONFIG_SIZE,       //   Report Count (CONFIG_SIZE)
+    0x95, CONFIG_REPORT_SIZE,  //   Report Count (CONFIG_REPORT_SIZE)
     0xB1, 0x02,              //   Feature (Data,Var,Abs,No Wrap,Linear,Preferred State,No Null Position,Non-volatile)
     0xC0,                    // End Collection
 
