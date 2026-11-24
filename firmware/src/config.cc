@@ -850,6 +850,10 @@ uint16_t handle_get_report1(uint8_t report_id, uint8_t* buffer, uint16_t reqlen)
                 break;
             }
             case ConfigCommand::GET_CONFIG: {
+#ifdef CONFIG_PB
+                config_buffer->data[0] = CONFIG_PB_FRAMING_VERSION;
+                break;
+#endif
                 fill_get_config((get_config_t*) config_buffer);
                 break;
             }
@@ -1154,6 +1158,17 @@ void handle_set_report1(uint8_t report_id, uint8_t const* buffer, uint16_t bufsi
         return;
     }
     last_config_command_pb = false;
+    // Legacy config tools: only GET_CONFIG is answered, with a version none
+    // of them knows, so they tell the user the firmware is newer than they
+    // support.
+    if (report_id == REPORT_ID_CONFIG && bufsize >= CONFIG_SIZE) {
+        if (checksum_ok(buffer, CONFIG_SIZE) && (buffer[1] == (uint8_t) ConfigCommand::GET_CONFIG)) {
+            last_config_command = ConfigCommand::GET_CONFIG;
+        } else {
+            last_config_command = ConfigCommand::INVALID_COMMAND;
+        }
+    }
+    return;
 #endif
     if (report_id == REPORT_ID_CONFIG && bufsize >= CONFIG_SIZE) {
         if (checksum_ok(buffer, CONFIG_SIZE) && command_version_ok(buffer)) {

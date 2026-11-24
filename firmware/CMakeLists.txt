@@ -51,6 +51,7 @@ add_custom_command(
     OUTPUT ${CONFIG_PROTO_GEN_DIR}/config.pb.c ${CONFIG_PROTO_GEN_DIR}/config.pb.h
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CONFIG_PROTO_GEN_DIR}
     COMMAND ${PROTOC}
+        --experimental_allow_proto3_optional
         --plugin=protoc-gen-nanopb=${NANOPB_PATH}/generator/protoc-gen-nanopb
         -I${CONFIG_PROTO_DIR}
         --nanopb_opt=-f${CONFIG_PROTO_DIR}/config.options

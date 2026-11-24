@@ -4,13 +4,12 @@ import examples from './examples.js';
 
 const REPORT_ID_CONFIG = 100;
 const REPORT_ID_MONITOR = 101;
-const STICKY_FLAG = 1 << 0;
-const TAP_FLAG = 1 << 1;
-const HOLD_FLAG = 1 << 2;
 const CONFIG_SIZE = 32;
+// Version of the JSON config file format (and of the legacy config protocol).
 const CONFIG_VERSION = 18;
 const VENDOR_ID = 0xCAFE;
 const PRODUCT_ID = 0xBAF2;
+const DEFAULT_UNMAPPED_PASSTHROUGH_LAYER_MASK = 0xFF;
 const DEFAULT_PARTIAL_SCROLL_TIMEOUT = 1000000;
 const DEFAULT_TAP_HOLD_THRESHOLD = 200000;
 const DEFAULT_GPIO_DEBOUNCE_TIME = 5;
@@ -20,49 +19,49 @@ const DEFAULT_MACRO_ENTRY_DURATION = 1;
 const NLAYERS = 8;
 const NMACROS = 32;
 const NEXPRESSIONS = 8;
-const MACRO_ITEMS_IN_PACKET = 6;
-const IGNORE_AUTH_DEV_INPUTS_FLAG = 1 << 4;
-const GPIO_OUTPUT_MODE_FLAG = 1 << 5;
-const NORMALIZE_GAMEPAD_INPUTS_FLAG = 1 << 6;
 const HUB_PORT_NONE = 255;
-
-const QUIRK_FLAG_RELATIVE_MASK = 0b10000000;
-const QUIRK_FLAG_SIGNED_MASK = 0b01000000;
-const QUIRK_SIZE_MASK = 0b00111111;
 
 const LAYERS_USAGE_PAGE = 0xFFF10000;
 const EXPR_USAGE_PAGE = 0xFFF30000;
 const MIDI_USAGE_PAGE = 0xFFF70000;
 const BUTTON_USAGE_PAGE = 0x00090000;
 
+// Commands that are the same in the legacy and the protobuf config protocol.
 const RESET_INTO_BOOTSEL = 1;
-const SET_CONFIG = 2;
-const GET_CONFIG = 3;
-const CLEAR_MAPPING = 4;
-const ADD_MAPPING = 5;
-const GET_MAPPING = 6;
-const PERSIST_CONFIG = 7;
-const GET_OUR_USAGES = 8;
-const GET_THEIR_USAGES = 9;
-const SUSPEND = 10;
-const RESUME = 11;
+const GET_CONFIG = 3;  // legacy, only used to detect older firmware
 const PAIR_NEW_DEVICE = 12;
 const CLEAR_BONDS = 13;
 const FLASH_B_SIDE = 14;
-const CLEAR_MACROS = 15;
-const APPEND_TO_MACRO = 16;
-const GET_MACRO = 17;
-const INVALID_COMMAND = 18;
-const CLEAR_EXPRESSIONS = 19;
-const APPEND_TO_EXPRESSION = 20;
-const GET_EXPRESSION = 21;
 const SET_MONITOR_ENABLED = 22;
-const CLEAR_QUIRKS = 23;
-const ADD_QUIRK = 24;
-const GET_QUIRK = 25;
 
-const PERSIST_CONFIG_SUCCESS = 1;
-const PERSIST_CONFIG_CONFIG_TOO_BIG = 2;
+// Protobuf config protocol.
+const PB_FRAMING_VERSION = 19;
+const PB_REPORT_SIZE = 63;
+const PB_RESPONSE_DATA_SIZE = PB_REPORT_SIZE - 4;
+const PB_WRITE_CHUNK_MAX = 52;
+const READ_BEGIN = 30;
+const READ_CHUNK = 31;
+const WRITE_BEGIN = 32;
+const WRITE_CHUNK = 33;
+const WRITE_COMMIT = 34;
+const BLOB_CONFIG = 0;
+const BLOB_DEVICE_INFO = 1;
+const PB_STATUS_OK = 1;
+const PB_STATUS_MESSAGES = {
+    0: 'no status',
+    2: 'bad blob id',
+    3: 'configuration too big',
+    4: 'bad offset',
+    5: 'CRC mismatch',
+    6: 'the device rejected the configuration',
+    7: 'invalid request',
+    8: 'read-only',
+    9: 'nothing to persist',
+    10: 'flash not writable',
+    11: 'bad command',
+};
+// DeviceInfo.compat_version values this config tool works with.
+const SUPPORTED_COMPAT_VERSION = 1;
 
 const ops = {
     "PUSH": 0,
@@ -126,12 +125,9 @@ const opcodes = Object.fromEntries(Object.entries(ops).map(([key, value]) => [va
 
 const expr_re = /((?:\/\*.*?\*\/)?)((?:(?!\/\*).)*)/gs;
 
-const UINT8 = Symbol('uint8');
-const UINT16 = Symbol('uint16');
-const UINT32 = Symbol('uint32');
-const INT32 = Symbol('int32');
-
 let device = null;
+let device_info = null;
+const pb_types_promise = load_pb_types();
 let source_modal = null;
 let target_modal = null;
 let extra_usages = { 'source': [], 'target': [] };
@@ -180,6 +176,7 @@ let modal_return_mapping = null;
 let modal_return_element = null;
 
 document.addEventListener("DOMContentLoaded", function () {
+    pb_types_promise.catch((e) => display_error(e.message));
     document.getElementById("open_device").addEventListener("click", open_device);
     document.getElementById("load_from_device").addEventListener("click", load_from_device);
     document.getElementById("save_to_device").addEventListener("click", save_to_device);
@@ -258,7 +255,7 @@ async function open_device() {
                 await set_monitor_enabled(monitor_enabled);
                 await get_usages_from_device();
                 setup_usages_modals();
-                bluetooth_buttons_set_visibility(device.productName.includes("Bluetooth"));
+                await device_feature_buttons_set_visibility();
             }
         }
     } catch (e) {
@@ -289,124 +286,9 @@ async function load_from_device() {
     document.getElementById('load_from_device').disabled = true;
 
     try {
-        await send_feature_command(GET_CONFIG);
-        const [config_version, flags, unmapped_passthrough_layer_mask, partial_scroll_timeout, mapping_count, our_usage_count, their_usage_count, interval_override, tap_hold_threshold, gpio_debounce_time_ms, our_descriptor_number, macro_entry_duration, quirk_count] =
-            await read_config_feature([UINT8, UINT8, UINT8, UINT32, UINT16, UINT32, UINT32, UINT8, UINT32, UINT8, UINT8, UINT8, UINT16]);
-        check_received_version(config_version);
-
-        config['version'] = config_version;
-        config['unmapped_passthrough_layers'] = mask_to_layer_list(unmapped_passthrough_layer_mask);
-        config['partial_scroll_timeout'] = partial_scroll_timeout;
-        config['tap_hold_threshold'] = tap_hold_threshold;
-        config['gpio_debounce_time_ms'] = gpio_debounce_time_ms;
-        config['interval_override'] = interval_override;
-        config['our_descriptor_number'] = our_descriptor_number;
-        config['ignore_auth_dev_inputs'] = !!(flags & IGNORE_AUTH_DEV_INPUTS_FLAG);
-        config['gpio_output_mode'] = (flags & GPIO_OUTPUT_MODE_FLAG) ? 1 : 0;
-        config['normalize_gamepad_inputs'] = !!(flags & NORMALIZE_GAMEPAD_INPUTS_FLAG);
-        config['macro_entry_duration'] = macro_entry_duration + 1;
-        config['mappings'] = [];
-
-        for (let i = 0; i < mapping_count; i++) {
-            await send_feature_command(GET_MAPPING, [[UINT32, i]]);
-            const [target_usage, source_usage, scaling, layer_mask, mapping_flags, hub_ports] =
-                await read_config_feature([UINT32, UINT32, INT32, UINT8, UINT8, UINT8]);
-            config['mappings'].push({
-                'target_usage': '0x' + target_usage.toString(16).padStart(8, '0'),
-                'source_usage': '0x' + source_usage.toString(16).padStart(8, '0'),
-                'scaling': scaling,
-                'layers': mask_to_layer_list(layer_mask),
-                'sticky': (mapping_flags & STICKY_FLAG) != 0,
-                'tap': (mapping_flags & TAP_FLAG) != 0,
-                'hold': (mapping_flags & HOLD_FLAG) != 0,
-                'source_port': hub_ports & 0x0F,
-                'target_port': (hub_ports >> 4) & 0x0F,
-            });
-        }
-
-        config['macros'] = [];
-
-        for (let macro_i = 0; macro_i < NMACROS; macro_i++) {
-            let macro = [];
-            let i = 0;
-            let keep_going = true;
-            while (keep_going) {
-                await send_feature_command(GET_MACRO, [[UINT32, macro_i], [UINT32, i]]);
-                const fields = await read_config_feature([UINT8, UINT32, UINT32, UINT32, UINT32, UINT32, UINT32]);
-                const nitems = fields[0];
-                const usages_ = fields.slice(1);
-                if (nitems < MACRO_ITEMS_IN_PACKET) {
-                    keep_going = false;
-                }
-                if ((macro.length == 0) && (nitems > 0)) {
-                    macro = [[]];
-                }
-                for (const usage of usages_.slice(0, nitems)) {
-                    if (usage == 0) {
-                        macro.push([]);
-                    } else {
-                        macro.at(-1).push('0x' + usage.toString(16).padStart(8, '0'));
-                    }
-                }
-                i += MACRO_ITEMS_IN_PACKET;
-            }
-
-            config['macros'].push(macro);
-        }
-
-        config['expressions'] = [];
-
-        for (let expr_i = 0; expr_i < NEXPRESSIONS; expr_i++) {
-            let expression = [];
-            let i = 0;
-            while (true) {
-                await send_feature_command(GET_EXPRESSION, [[UINT32, expr_i], [UINT32, i]]);
-                const fields = await read_config_feature([UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8, UINT8]);
-                const nelems = fields[0];
-                if (nelems == 0) {
-                    break;
-                }
-                let elems = fields.slice(1);
-                for (let j = 0; j < nelems; j++) {
-                    const elem = elems[0];
-                    elems = elems.slice(1);
-                    if ([ops['PUSH'], ops['PUSH_USAGE']].includes(elem)) {
-                        const val = elems[3] << 24 | elems[2] << 16 | elems[1] << 8 | elems[0];
-                        elems = elems.slice(4);
-                        if (elem == ops['PUSH']) {
-                            expression.push(val.toString());
-                        } else {
-                            expression.push('0x' + (val >>> 0).toString(16).padStart(8, '0'));
-                        }
-                    } else {
-                        expression.push(opcodes[elem].toLowerCase());
-                    }
-                }
-                i += nelems;
-            }
-
-            config['expressions'].push(expression.join(' '));
-        }
-
-        config['quirks'] = [];
-
-        for (let quirk_i = 0; quirk_i < quirk_count; quirk_i++) {
-            await send_feature_command(GET_QUIRK, [[UINT32, quirk_i]]);
-            const [vendor_id, product_id, interface_, report_id, usage, bitpos, size_flags] =
-                await read_config_feature([UINT16, UINT16, UINT8, UINT8, UINT32, UINT16, UINT8]);
-            config['quirks'].push({
-                'vendor_id': '0x' + vendor_id.toString(16).padStart(4, '0'),
-                'product_id': '0x' + product_id.toString(16).padStart(4, '0'),
-                'interface': interface_,
-                'report_id': report_id,
-                'usage': '0x' + usage.toString(16).padStart(8, '0'),
-                'bitpos': bitpos,
-                'size': size_flags & QUIRK_SIZE_MASK,
-                'relative': (size_flags & QUIRK_FLAG_RELATIVE_MASK) != 0,
-                'signed': (size_flags & QUIRK_FLAG_SIGNED_MASK) != 0,
-            });
-        }
-
+        const pb = await pb_types_promise;
+        const message = pb.Config.decode(await read_blob(BLOB_CONFIG));
+        config = config_from_pb(message, pb);
         set_ui_state();
         validate_ui_expressions();
     } catch (e) {
@@ -439,132 +321,15 @@ async function save_to_device() {
     document.getElementById('save_to_device_checkmark').classList.add('d-none');
 
     try {
-        await send_feature_command(SUSPEND);
-        const flags = (config['ignore_auth_dev_inputs'] ? IGNORE_AUTH_DEV_INPUTS_FLAG : 0) |
-            (config['gpio_output_mode'] ? GPIO_OUTPUT_MODE_FLAG : 0) |
-            (config['normalize_gamepad_inputs'] ? NORMALIZE_GAMEPAD_INPUTS_FLAG : 0);
-        await send_feature_command(SET_CONFIG, [
-            [UINT8, flags],
-            [UINT8, layer_list_to_mask(config['unmapped_passthrough_layers'])],
-            [UINT32, config['partial_scroll_timeout']],
-            [UINT8, config['interval_override']],
-            [UINT32, config['tap_hold_threshold']],
-            [UINT8, config['gpio_debounce_time_ms']],
-            [UINT8, config['our_descriptor_number']],
-            [UINT8, config['macro_entry_duration'] - 1],
-        ]);
-        await send_feature_command(CLEAR_MAPPING);
+        const pb = await pb_types_promise;
+        const message = pb.Config.create(config_to_pb(config));
+        await write_blob(BLOB_CONFIG, pb.Config.encode(message).finish(), true);
 
-        for (const mapping of config['mappings']) {
-            await send_feature_command(ADD_MAPPING, [
-                [UINT32, parseInt(mapping['target_usage'], 16)],
-                [UINT32, parseInt(mapping['source_usage'], 16)],
-                [INT32, mapping['scaling']],
-                [UINT8, layer_list_to_mask(mapping['layers'])],
-                [UINT8, (mapping['sticky'] ? STICKY_FLAG : 0)
-                    | (mapping['tap'] ? TAP_FLAG : 0)
-                    | (mapping['hold'] ? HOLD_FLAG : 0)],
-                [UINT8, ((mapping['target_port'] & 0x0F) << 4) | (mapping['source_port'] & 0x0F)],
-            ]);
-        }
-
-        await send_feature_command(CLEAR_MACROS);
-        let macro_i = 0;
-        for (const macro of config['macros']) {
-            if (macro_i >= NMACROS) {
-                break;
-            }
-
-            const flat_zero_separated = macro.map((x) => x.concat(["0x00"])).flat().slice(0, -1);
-
-            for (let i = 0; i < flat_zero_separated.length; i += MACRO_ITEMS_IN_PACKET) {
-                const chunk_size = i + MACRO_ITEMS_IN_PACKET > flat_zero_separated.length
-                    ? flat_zero_separated.length - i
-                    : MACRO_ITEMS_IN_PACKET;
-                await send_feature_command(APPEND_TO_MACRO,
-                    [[UINT8, macro_i], [UINT8, chunk_size]].concat(
-                        flat_zero_separated
-                            .slice(i, i + chunk_size)
-                            .map((x) => [UINT32, parseInt(x, 16)])));
-            }
-
-            macro_i++;
-        }
-
-        await send_feature_command(CLEAR_EXPRESSIONS);
-        let expr_i = 0;
-        for (const expr of config['expressions']) {
-            if (expr_i >= NEXPRESSIONS) {
-                break;
-            }
-
-            let elems = expr_to_elems(expr);
-            while (elems.length > 0) {
-                let bytes_left = 24;
-                let items_to_send = [];
-                let nelems = 0;
-                while ((elems.length > 0) && (bytes_left > 0)) {
-                    const elem = elems[0];
-                    if ([ops["PUSH"], ops["PUSH_USAGE"]].includes(elem[0])) {
-                        if (bytes_left >= 5) {
-                            items_to_send.push([UINT8, elem[0]]);
-                            items_to_send.push([UINT32, elem[1] >>> 0]);
-                            bytes_left -= 5;
-                            nelems++;
-                            elems = elems.slice(1);
-                        } else {
-                            break
-                        }
-                    } else {
-                        items_to_send.push([UINT8, elem[0]]);
-                        bytes_left--;
-                        nelems++;
-                        elems = elems.slice(1);
-                    }
-                }
-                await send_feature_command(APPEND_TO_EXPRESSION,
-                    [[UINT8, expr_i], [UINT8, nelems]].concat(items_to_send));
-            }
-
-            expr_i++;
-        }
-
-        await send_feature_command(CLEAR_QUIRKS);
-        for (const quirk of config['quirks']) {
-            const size_flags = (quirk['size'] & QUIRK_SIZE_MASK) |
-                (quirk['relative'] ? QUIRK_FLAG_RELATIVE_MASK : 0) |
-                (quirk['signed'] ? QUIRK_FLAG_SIGNED_MASK : 0);
-            await send_feature_command(ADD_QUIRK, [
-                [UINT16, parseInt(quirk['vendor_id'], 16)],
-                [UINT16, parseInt(quirk['product_id'], 16)],
-                [UINT8, quirk['interface']],
-                [UINT8, quirk['report_id']],
-                [UINT32, parseInt(quirk['usage'], 16)],
-                [UINT16, quirk['bitpos']],
-                [UINT8, size_flags],
-            ]);
-        }
-
-        await send_feature_command(PERSIST_CONFIG);
-
-        let [persist_config_return_code] = await read_config_feature([UINT8]);
-
-        await send_feature_command(RESUME);
-
-        switch (persist_config_return_code) {
-            case PERSIST_CONFIG_SUCCESS:
-                document.getElementById('save_to_device_checkmark').classList.remove('d-none');
-                save_to_device_checkmark_timeout_id = setTimeout(() => {
-                    document.getElementById('save_to_device_checkmark').classList.add('d-none');
-                    save_to_device_checkmark_timeout_id = null;
-                }, 3000);
-                break;
-            case PERSIST_CONFIG_CONFIG_TOO_BIG:
-                display_error('Configuration too big to persist.');
-                break;
-            default:
-                throw new Error('Unknown PERSIST_CONFIG return code (' + return_code + ').');
-        }
+        document.getElementById('save_to_device_checkmark').classList.remove('d-none');
+        save_to_device_checkmark_timeout_id = setTimeout(() => {
+            document.getElementById('save_to_device_checkmark').classList.add('d-none');
+            save_to_device_checkmark_timeout_id = null;
+        }, 3000);
     } catch (e) {
         display_error(e);
     }
@@ -576,44 +341,169 @@ async function save_to_device() {
     busy = false;
 }
 
-async function do_get_usages_from_device(command, rle_count) {
-    const extra_usage_set = new Set();
-    let i = 0;
-    while (i < rle_count) {
-        await send_feature_command(command, [[UINT32, i]]);
-        const fields = await read_config_feature([UINT32, UINT32, UINT32, UINT32, UINT32, UINT32]);
+function hex(value, digits) {
+    return '0x' + (value >>> 0).toString(16).padStart(digits, '0');
+}
 
-        for (let j = 0; j < 3; j++) {
-            const usage = fields[2 * j];
-            const count = fields[2 * j + 1];
-            if (usage != 0) {
-                for (let k = 0; k < count; k++) {
-                    const u = '0x' + (usage + k).toString(16).padStart(8, '0');
-                    if (!ignored_usages.has(u)) {
-                        extra_usage_set.add(u);
-                    }
-                }
-            }
+// Value of an optional field, or the default if it's absent from the message.
+function optional_field(message, field, default_value) {
+    return Object.prototype.hasOwnProperty.call(message, field) ? message[field] : default_value;
+}
+
+// Config message -> the config object the UI and JSON files use.
+function config_from_pb(c, pb) {
+    const push = pb.ExprOp.values.PUSH;
+    const push_usage = pb.ExprOp.values.PUSH_USAGE;
+
+    let macros = Array.from({ length: NMACROS }, () => []);
+    for (const macro of c.macros) {
+        if (macro.index < NMACROS) {
+            macros[macro.index] = macro.entries.map((entry) => entry.usages.map((usage) => hex(usage, 8)));
         }
-
-        i += 3;
     }
 
-    const extra_usages_ = Array.from(extra_usage_set);
-    extra_usages_.sort();
-    return extra_usages_;
+    let expressions = Array(NEXPRESSIONS).fill('');
+    for (const expression of c.expressions) {
+        if (expression.index >= NEXPRESSIONS) {
+            continue;
+        }
+        let operand = 0;
+        expressions[expression.index] = expression.ops.map((op) => {
+            if (op == push) {
+                return (expression.operands[operand++] | 0).toString();
+            }
+            if (op == push_usage) {
+                return hex(expression.operands[operand++], 8);
+            }
+            return opcodes[op].toLowerCase();
+        }).join(' ');
+    }
+
+    return {
+        'version': CONFIG_VERSION,
+        'unmapped_passthrough_layers': mask_to_layer_list(optional_field(c, 'unmapped_passthrough_layer_mask', DEFAULT_UNMAPPED_PASSTHROUGH_LAYER_MASK)),
+        'partial_scroll_timeout': optional_field(c, 'partial_scroll_timeout_us', DEFAULT_PARTIAL_SCROLL_TIMEOUT),
+        'tap_hold_threshold': optional_field(c, 'tap_hold_threshold_us', DEFAULT_TAP_HOLD_THRESHOLD),
+        'gpio_debounce_time_ms': optional_field(c, 'gpio_debounce_time_ms', DEFAULT_GPIO_DEBOUNCE_TIME),
+        'interval_override': optional_field(c, 'interval_override', 0),
+        'our_descriptor_number': optional_field(c, 'our_descriptor_number', 0),
+        'ignore_auth_dev_inputs': optional_field(c, 'ignore_auth_dev_inputs', false),
+        'macro_entry_duration': optional_field(c, 'macro_entry_duration', DEFAULT_MACRO_ENTRY_DURATION - 1) + 1,
+        'gpio_output_mode': optional_field(c, 'gpio_output_mode', 0),
+        'input_labels': config['input_labels'],  // a UI setting, not stored on the device
+        'normalize_gamepad_inputs': optional_field(c, 'normalize_gamepad_inputs', true),
+        'mappings': c.mappings.map((m) => ({
+            'target_usage': hex(m.target_usage, 8),
+            'source_usage': hex(m.source_usage, 8),
+            'scaling': optional_field(m, 'scaling', DEFAULT_SCALING),
+            'layers': mask_to_layer_list(m.layer_mask),
+            'sticky': m.sticky,
+            'tap': m.tap,
+            'hold': m.hold,
+            'source_port': m.source_port,
+            'target_port': m.target_port,
+        })),
+        'macros': macros,
+        'expressions': expressions,
+        'quirks': c.quirks.map((q) => ({
+            'vendor_id': hex(q.vendor_id, 4),
+            'product_id': hex(q.product_id, 4),
+            'interface': q.interface,
+            'report_id': q.report_id,
+            'usage': hex(q.usage, 8),
+            'bitpos': q.bitpos,
+            'size': q.size,
+            'relative': q.relative,
+            'signed': q.is_signed,
+        })),
+    };
+}
+
+// The config object the UI and JSON files use -> Config message properties.
+function config_to_pb(cfg) {
+    return {
+        'mappings': cfg['mappings'].map((m) => {
+            let mapping = {
+                'source_usage': parseInt(m['source_usage'], 16) >>> 0,
+                'target_usage': parseInt(m['target_usage'], 16) >>> 0,
+                'layer_mask': layer_list_to_mask(m['layers']),
+                'sticky': m['sticky'],
+                'tap': m['tap'],
+                'hold': m['hold'],
+                'source_port': m['source_port'],
+                'target_port': m['target_port'],
+            };
+            if (m['scaling'] != DEFAULT_SCALING) {
+                mapping['scaling'] = m['scaling'];
+            }
+            return mapping;
+        }),
+        'macros': cfg['macros'].slice(0, NMACROS)
+            .map((macro, i) => ({
+                'index': i,
+                'entries': macro.map((entry) => ({ 'usages': entry.map((usage) => parseInt(usage, 16) >>> 0) })),
+            }))
+            .filter((macro) => macro['entries'].length > 0),
+        'expressions': cfg['expressions'].slice(0, NEXPRESSIONS)
+            .map((expr, i) => {
+                const elems = expr_to_elems(expr);
+                return {
+                    'index': i,
+                    'ops': elems.map((elem) => elem[0]),
+                    'operands': elems
+                        .filter((elem) => [ops['PUSH'], ops['PUSH_USAGE']].includes(elem[0]))
+                        .map((elem) => elem[1] >>> 0),
+                };
+            })
+            .filter((expression) => expression['ops'].length > 0),
+        'quirks': cfg['quirks'].map((q) => ({
+            'vendor_id': parseInt(q['vendor_id'], 16),
+            'product_id': parseInt(q['product_id'], 16),
+            'interface': q['interface'],
+            'report_id': q['report_id'],
+            'usage': parseInt(q['usage'], 16) >>> 0,
+            'bitpos': q['bitpos'],
+            'size': q['size'],
+            'relative': q['relative'],
+            'is_signed': q['signed'],
+        })),
+        'unmapped_passthrough_layer_mask': layer_list_to_mask(cfg['unmapped_passthrough_layers']),
+        'partial_scroll_timeout_us': cfg['partial_scroll_timeout'],
+        'tap_hold_threshold_us': cfg['tap_hold_threshold'],
+        'gpio_debounce_time_ms': cfg['gpio_debounce_time_ms'],
+        'interval_override': cfg['interval_override'],
+        'our_descriptor_number': cfg['our_descriptor_number'],
+        'macro_entry_duration': cfg['macro_entry_duration'] - 1,
+        'ignore_auth_dev_inputs': cfg['ignore_auth_dev_inputs'],
+        'gpio_output_mode': cfg['gpio_output_mode'],
+        'normalize_gamepad_inputs': cfg['normalize_gamepad_inputs'],
+    };
+}
+
+function expand_usage_ranges(ranges) {
+    const usage_set = new Set();
+    for (const range of ranges) {
+        for (let k = 0; k < range.count; k++) {
+            const u = hex(range.usage + k, 8);
+            if (!ignored_usages.has(u)) {
+                usage_set.add(u);
+            }
+        }
+    }
+    const usages_ = Array.from(usage_set);
+    usages_.sort();
+    return usages_;
+}
+
+async function read_device_info() {
+    const pb = await pb_types_promise;
+    return pb.DeviceInfo.decode(await read_blob(BLOB_DEVICE_INFO));
 }
 
 async function get_usages_from_device() {
-    await send_feature_command(GET_CONFIG);
-    const [config_version, flags, unmapped_passthrough_layer_mask, partial_scroll_timeout, mapping_count, our_usage_count, their_usage_count, interval_override, tap_hold_threshold, gpio_debounce_time_ms, our_descriptor_number, macro_entry_duration, quirk_count] =
-        await read_config_feature([UINT8, UINT8, UINT8, UINT32, UINT16, UINT32, UINT32, UINT8, UINT32, UINT8, UINT8, UINT8, UINT16]);
-    check_received_version(config_version);
-
-    extra_usages['target'] =
-        await do_get_usages_from_device(GET_OUR_USAGES, our_usage_count);
-    extra_usages['source'] =
-        await do_get_usages_from_device(GET_THEIR_USAGES, their_usage_count);
+    device_info = await read_device_info();
+    extra_usages['target'] = expand_usage_ranges(device_info.our_usages);
+    extra_usages['source'] = expand_usage_ranges(device_info.their_usages);
 }
 
 function set_config_ui_state() {
@@ -850,20 +740,20 @@ function upload_json() {
 
 async function flash_firmware() {
     display_error("HID Remapper should now be in firmware flashing mode. Copy UF2 file to the drive that appeared. If you don't want to flash new firmware at this time, just unplug and replug the device.");
-    await send_feature_command(RESET_INTO_BOOTSEL);
+    await pb_command(RESET_INTO_BOOTSEL);
 }
 
 async function flash_b_side() {
     display_error("Side B should now be flashed with firmware version matching side A. Disconnect and reconnect the device.");
-    await send_feature_command(FLASH_B_SIDE);
+    await pb_command(FLASH_B_SIDE);
 }
 
 async function pair_new_device() {
-    await send_feature_command(PAIR_NEW_DEVICE);
+    await pb_command(PAIR_NEW_DEVICE);
 }
 
 async function clear_bonds() {
-    await send_feature_command(CLEAR_BONDS);
+    await pb_command(CLEAR_BONDS);
 }
 
 function file_uploaded() {
@@ -889,38 +779,19 @@ function file_uploaded() {
     document.getElementById("file_input").value = '';
 }
 
-async function send_feature_command(command, fields = [], version = CONFIG_VERSION) {
+// Legacy config protocol, only used to tell older firmware to use an older
+// version of the config tool.
+async function send_legacy_command(command, version) {
     let buffer = new ArrayBuffer(CONFIG_SIZE);
     let dataview = new DataView(buffer);
     dataview.setUint8(0, version);
     dataview.setUint8(1, command);
-    let pos = 2;
-    for (const [type, value] of fields) {
-        switch (type) {
-            case UINT8:
-                dataview.setUint8(pos, value);
-                pos += 1;
-                break;
-            case UINT16:
-                dataview.setUint16(pos, value, true);
-                pos += 2;
-                break;
-            case UINT32:
-                dataview.setUint32(pos, value, true);
-                pos += 4;
-                break;
-            case INT32:
-                dataview.setInt32(pos, value, true);
-                pos += 4;
-                break;
-        }
-    }
-    add_crc(dataview);
+    dataview.setUint32(CONFIG_SIZE - 4, crc32(dataview, CONFIG_SIZE - 4), true);
 
     await device.sendFeatureReport(REPORT_ID_CONFIG, buffer);
 }
 
-async function read_config_feature(fields = []) {
+async function read_legacy_response_version() {
     let attempts_left = 10;
     let delay = 2;
     let data;
@@ -931,37 +802,128 @@ async function read_config_feature(fields = []) {
             break;
         } else {
             if ((--attempts_left) > 0) {
-                await (new Promise(resolve => setTimeout(resolve, delay)));
+                await sleep(delay);
                 delay *= 2;
                 continue;
             }
-            throw new Error('Error in read_config_feature (given up retrying).');
+            throw new Error('Error in read_legacy_response_version (given up retrying).');
         }
     }
-    check_crc(data);
-    let ret = [];
+    if (data.getUint32(CONFIG_SIZE - 4, true) != crc32(data, CONFIG_SIZE - 4)) {
+        throw new Error('CRC error.');
+    }
+    return data.getUint8(0);
+}
+
+// Protobuf config protocol.
+
+async function load_pb_types() {
+    // keepCase: use the field names from the .proto, not camelCase versions
+    const root = await new protobuf.Root().load('config.proto', { keepCase: true });
+    return {
+        'Config': root.lookupType('hid_remapper.Config'),
+        'DeviceInfo': root.lookupType('hid_remapper.DeviceInfo'),
+        'ExprOp': root.lookupEnum('hid_remapper.ExprOp'),
+        'Feature': root.lookupEnum('hid_remapper.Feature'),
+    };
+}
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function u32le(value) {
+    let bytes = new Uint8Array(4);
+    new DataView(bytes.buffer).setUint32(0, value, true);
+    return bytes;
+}
+
+function concat_bytes(...parts) {
+    const result = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
     let pos = 0;
-    for (const type of fields) {
-        switch (type) {
-            case UINT8:
-                ret.push(data.getUint8(pos));
-                pos += 1;
-                break;
-            case UINT16:
-                ret.push(data.getUint16(pos, true));
-                pos += 2;
-                break;
-            case UINT32:
-                ret.push(data.getUint32(pos, true));
-                pos += 4;
-                break;
-            case INT32:
-                ret.push(data.getInt32(pos, true));
-                pos += 4;
-                break;
-        }
+    for (const part of parts) {
+        result.set(part, pos);
+        pos += part.length;
     }
-    return ret;
+    return result;
+}
+
+async function pb_command(command, payload = new Uint8Array(0)) {
+    let buffer = new ArrayBuffer(PB_REPORT_SIZE);
+    let bytes = new Uint8Array(buffer);
+    bytes[0] = PB_FRAMING_VERSION;
+    bytes[1] = command;
+    bytes.set(payload, 2);
+    let dataview = new DataView(buffer);
+    dataview.setUint32(PB_RESPONSE_DATA_SIZE, crc32(dataview, PB_RESPONSE_DATA_SIZE), true);
+
+    await device.sendFeatureReport(REPORT_ID_CONFIG, buffer);
+}
+
+// Response to the last command: PB_RESPONSE_DATA_SIZE bytes.
+async function pb_response(attempts = 10) {
+    let delay = 2;
+    while (true) {
+        const data_with_report_id = await device.receiveFeatureReport(REPORT_ID_CONFIG);
+        const data = new DataView(data_with_report_id.buffer, data_with_report_id.byteOffset + 1);
+        if (data.byteLength >= PB_REPORT_SIZE) {
+            if (data.getUint32(PB_RESPONSE_DATA_SIZE, true) != crc32(data, PB_RESPONSE_DATA_SIZE)) {
+                throw new Error('CRC error.');
+            }
+            return new Uint8Array(data.buffer, data.byteOffset, PB_RESPONSE_DATA_SIZE);
+        }
+        if ((--attempts) <= 0) {
+            throw new Error('No response from the device.');
+        }
+        await sleep(delay);
+        delay *= 2;
+    }
+}
+
+async function pb_request(command, payload) {
+    await pb_command(command, payload);
+    return await pb_response();
+}
+
+function pb_check_status(response, what) {
+    if (response[0] != PB_STATUS_OK) {
+        throw new Error(what + ' failed: ' + (PB_STATUS_MESSAGES[response[0]] ?? ('status ' + response[0])) + '.');
+    }
+}
+
+async function read_blob(blob) {
+    const r = await pb_request(READ_BEGIN, Uint8Array.of(blob));
+    pb_check_status(r, 'Reading from the device');
+    const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
+    const length = view.getUint32(1, true);
+    const crc = view.getUint32(5, true);
+
+    let data = new Uint8Array(length);
+    for (let offset = 0; offset < length; offset += PB_RESPONSE_DATA_SIZE) {
+        const chunk = await pb_request(READ_CHUNK, u32le(offset));
+        data.set(chunk.subarray(0, Math.min(PB_RESPONSE_DATA_SIZE, length - offset)), offset);
+    }
+
+    if (crc32(new DataView(data.buffer), length) != crc) {
+        throw new Error('CRC error.');
+    }
+    return data;
+}
+
+async function write_blob(blob, data, persist) {
+    pb_check_status(
+        await pb_request(WRITE_BEGIN, concat_bytes(Uint8Array.of(blob), u32le(data.length))),
+        'Saving to the device');
+    for (let offset = 0; offset < data.length; offset += PB_WRITE_CHUNK_MAX) {
+        const chunk = data.subarray(offset, offset + PB_WRITE_CHUNK_MAX);
+        pb_check_status(
+            await pb_request(WRITE_CHUNK, concat_bytes(u32le(offset), Uint8Array.of(chunk.length), chunk)),
+            'Saving to the device');
+    }
+    const crc = crc32(new DataView(data.buffer, data.byteOffset, data.length), data.length);
+    pb_check_status(
+        await pb_request(WRITE_COMMIT, concat_bytes(u32le(crc), Uint8Array.of(persist ? 1 : 0))),
+        'Saving to the device');
 }
 
 function clear_error() {
@@ -978,40 +940,40 @@ function display_error_html(message) {
     document.getElementById("error").classList.remove("d-none");
 }
 
-function check_crc(data) {
-    if (data.getUint32(CONFIG_SIZE - 4, true) != crc32(data, CONFIG_SIZE - 4)) {
-        throw new Error('CRC error.');
-    }
-}
-
-function add_crc(data) {
-    data.setUint32(CONFIG_SIZE - 4, crc32(data, CONFIG_SIZE - 4), true);
-}
-
 function check_json_version(config_version) {
     if (!([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].includes(config_version))) {
         throw new Error("Incompatible version.");
     }
 }
 
-function check_received_version(config_version) {
-    if (config_version != CONFIG_VERSION) {
-        throw new Error("Incompatible version.");
-    }
-}
-
 async function check_device_version() {
+    // Firmware with the protobuf config protocol answers this. Older firmware
+    // doesn't (or the browser refuses to send a report this long to it).
+    let response = null;
+    try {
+        await pb_command(READ_BEGIN, Uint8Array.of(BLOB_DEVICE_INFO));
+        response = await pb_response(6);
+    } catch (e) {
+        response = null;
+    }
+
+    if (response !== null) {
+        device_info = await read_device_info();
+        if (device_info.compat_version == SUPPORTED_COMPAT_VERSION) {
+            return true;
+        }
+        display_error_html('<p>Incompatible version.</p><p class="mb-0">You might have a newer version of the firmware on your HID Remapper than this configuration tool was made for.</p>');
+        return false;
+    }
+
     // For versions <=3, this isn't a reliable way of checking the config version of the
     // device because it could be version X, ignore our GET_CONFIG call with version Y and
     // just happen to have Y at the right place in the buffer from some previous call done
     // by some other software.
-    for (const version of [CONFIG_VERSION, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]) {
-        await send_feature_command(GET_CONFIG, [], version);
-        const [received_version] = await read_config_feature([UINT8]);
+    for (const version of [18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]) {
+        await send_legacy_command(GET_CONFIG, version);
+        const received_version = await read_legacy_response_version();
         if (received_version == version) {
-            if (version == CONFIG_VERSION) {
-                return true;
-            }
             display_error_html('<p>Incompatible version (' + version + ').</p>' +
                 '<p>Please consider upgrading your HID Remapper firmware to the <a href="https://github.com/jfedor2/hid-remapper/releases/latest">latest version</a>.</p>' +
                 '<p>Alternatively, click <a href="v' + version + '/">here</a> for an older version of the configuration tool that should be compatible with your device.</p>' +
@@ -1486,10 +1448,13 @@ function device_buttons_set_disabled_state(state) {
     document.getElementById("clear_bonds").disabled = state;
 }
 
-function bluetooth_buttons_set_visibility(visible) {
-    document.getElementById("pair_new_device_container").classList.toggle("d-none", !visible);
-    document.getElementById("clear_bonds_container").classList.toggle("d-none", !visible);
-    document.getElementById("flash_b_side_container").classList.toggle("d-none", visible);
+async function device_feature_buttons_set_visibility() {
+    const pb = await pb_types_promise;
+    const features = new Set(device_info.features);
+    const has = (feature) => features.has(pb.Feature.values[feature]);
+    document.getElementById("pair_new_device_container").classList.toggle("d-none", !has("FEATURE_PAIRING"));
+    document.getElementById("clear_bonds_container").classList.toggle("d-none", !has("FEATURE_PAIRING"));
+    document.getElementById("flash_b_side_container").classList.toggle("d-none", !has("FEATURE_FLASH_B_SIDE"));
 }
 
 function mask_to_layer_list(layer_mask) {
@@ -1680,7 +1645,7 @@ function monitor_clear() {
 async function set_monitor_enabled(enabled) {
     monitor_enabled = enabled;
     if (device != null) {
-        await send_feature_command(SET_MONITOR_ENABLED, [[UINT8, monitor_enabled ? 1 : 0]]);
+        await pb_command(SET_MONITOR_ENABLED, Uint8Array.of(monitor_enabled ? 1 : 0));
     }
 }
 

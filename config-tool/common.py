@@ -150,7 +150,24 @@ def get_device():
         raise Exception("No HID Remapper devices found.")
     if len(devices) > 1:
         raise Exception("More than one HID Remapper device found.")
-    return hid.Device(path=devices[0]["path"])
+    device = hid.Device(path=devices[0]["path"])
+    check_device_version(device)
+    return device
+
+
+# Firmware with the protobuf config answers legacy GET_CONFIG with this.
+PB_CONFIG_VERSION = 19
+
+
+def check_device_version(device):
+    data = struct.pack("<BBB26B", REPORT_ID_CONFIG, CONFIG_VERSION, GET_CONFIG, *([0] * 26))
+    device.send_feature_report(add_crc(data))
+    data = get_feature_report(device, REPORT_ID_CONFIG, CONFIG_SIZE + 1)
+    version = data[1]
+    if version == PB_CONFIG_VERSION:
+        raise Exception("This device has newer firmware, use pb_config.py to configure it.")
+    if version != CONFIG_VERSION:
+        raise Exception("Incompatible version.")
 
 
 def mask_to_layer_list(layer_mask):

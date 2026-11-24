@@ -3,3 +3,5 @@ firmware-bluetooth/build
 firmware/build
 firmware-bluetooth/sdk
 firmware-bluetooth/artifacts
+# a symbolic link to proto/config.proto for development
+config-tool-web/config.proto

@@ -1,6 +1,6 @@
 # Config transfer and storage
 
-How the configuration is stored on the device and how configuration tools read and write it. The firmware side is in `firmware/src/config_pb*.cc` and `config_storage.cc`, and `config-tool/pb_config.py` is a command-line client.
+How the configuration is stored on the device and how configuration tools read and write it. The firmware side is in `firmware/src/config_pb*.cc` and `config_storage.cc`, the web config tool's in `config-tool-web/`, with protobufjs, and `config-tool/pb_config.py` is a command-line client.
 
 The config is a single `Config` message ([config.proto](config.proto)). The firmware stores exactly the bytes it sends and receives. `DeviceInfo` is a separate read-only message. `HardwareConfig` (pin overrides) is stored apart from `Config`. Other commands are for actions.
 
@@ -19,7 +19,8 @@ Responses (GET_REPORT after a command) are `data[59] + crc32`.
 
 The framing version is 19. Firmware before the protobuf config had a 32-byte report whose first byte was the config version, up to 18, and the CRC at offset 28. The firmware tells the two apart by that first byte, not by the report length: when the descriptor says 63, Chrome on Windows pads shorter reports to 63 bytes, while Linux and macOS pass them through unchanged.
 
-- **Older tools with this firmware:** the old commands work as before.
+- **Older tools with this firmware:** only the old `GET_CONFIG` is answered, in the old layout: version byte 19, CRC over bytes 0–27 at offset 28, the rest zero (padded to 63 bytes). The web config tool of that time tries every version from 18 down, and when none matches, it says that the firmware might be newer than it supports. The old Python tools in `config-tool/` check the version the same way and point to `pb_config.py`.
+- **The web config tool with older firmware:** `READ_BEGIN` gets no valid answer (or the browser refuses to send a 63-byte report to a device whose descriptor says 32). The tool then tries the old `GET_CONFIG`, and if the firmware answers it, links to the matching `vN/` copy of the tool.
 
 ## Commands
 
