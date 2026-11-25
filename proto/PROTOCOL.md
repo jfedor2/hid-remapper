@@ -45,6 +45,14 @@ All values are little-endian. Action commands have no response.
 - `HardwareConfig` (blob id 2) is only in builds that support it (`FEATURE_HARDWARE_CONFIG`); others answer BAD_BLOB_ID.
 - `WRITE_CHUNK` offsets must be sequential, which is what lets the firmware program flash as the data arrives (see below).
 
+## Custom descriptor
+
+`Config.our_descriptor_number` 6 ("Custom") makes HID Remapper present `Config.custom_descriptor` as its report descriptor, optionally with `custom_vendor_id`/`custom_product_id`, on RP2040/RP2350. Like any change of the emulated device type, it takes effect at the next boot; until then, reports aren't sent if the config asks for a different descriptor than the one the host enumerated.
+
+User-defined descriptors go through `validate_custom_descriptor()` before anything else parses them, because the descriptor parser and the code that uses its output trust their input more than they should: at most 1024 bytes, no long items, Report Size ≤ 32 bits, Report Count ≤ 1024, usage ranges ≤ 4096 usages, report IDs 1–255 and either on all reports or none, at least one input report, and every input report at most 64 bytes including the report ID. A commit selecting an invalid descriptor fails with DECODE_ERROR; a custom descriptor that isn't selected is stored without checking. Output and feature reports from the host go to the connected devices' output usages, like the keyboard LEDs.
+
+Since the VID:PID can change, tools find the config interface by its usage page (0xFF00, usage 0x20), not by VID:PID.
+
 ## Storage (RP2040/RP2350)
 
 ### Flash layout

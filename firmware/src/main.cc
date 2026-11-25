@@ -183,7 +183,10 @@ int main() {
 #endif
     tick_init();
     config_pb_init(FLASH_CONFIG_IN_MEMORY);
-    our_descriptor = &our_descriptors[our_descriptor_number];
+    if ((our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) && !activate_custom_descriptor()) {
+        our_descriptor_number = 0;
+    }
+    our_descriptor = get_our_descriptor(our_descriptor_number);
     parse_our_descriptor();
     set_mapping_from_config();
     board_init();

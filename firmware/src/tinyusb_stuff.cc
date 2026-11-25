@@ -133,6 +133,20 @@ uint8_t const* tud_descriptor_device_cb() {
 // Application return pointer to descriptor
 // Descriptor contents must exist long enough for transfer to complete
 uint8_t const* tud_descriptor_configuration_cb(uint8_t index) {
+#ifdef CONFIG_PB
+    if (our_descriptor->idx == CUSTOM_DESCRIPTOR_NUMBER) {
+        // The report descriptor's length is only known at runtime.
+        static uint8_t custom_configuration_descriptor[TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_HID_DESC_LEN];
+        const uint8_t descriptor[] = {
+            TUD_CONFIG_DESCRIPTOR(1, 2, 0, sizeof(custom_configuration_descriptor), 0, 100),
+            TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, our_descriptor->descriptor_length, 0x81, CFG_TUD_HID_EP_BUFSIZE, 1),
+            TUD_HID_DESCRIPTOR(1, 0, HID_ITF_PROTOCOL_NONE, config_report_descriptor_length, 0x83, CFG_TUD_HID_EP_BUFSIZE, 1),
+        };
+        static_assert(sizeof(descriptor) == sizeof(custom_configuration_descriptor));
+        memcpy(custom_configuration_descriptor, descriptor, sizeof(descriptor));
+        return custom_configuration_descriptor;
+    }
+#endif
     return configuration_descriptors[our_descriptor->idx];
 }
 

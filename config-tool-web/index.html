@@ -187,7 +187,34 @@
                             <option value="3">PS4 arcade stick</option>
                             <option value="4">Stadia controller</option>
                             <option value="5">XAC/Flex compatible</option>
+                            <option value="6">Custom</option>
                         </select>
+                    </div>
+                </div>
+                <div id="custom_descriptor_settings" class="d-none">
+                    <div class="row mt-3">
+                        <div class="col-4 text-end">
+                            <label for="custom_descriptor_input" class="col-form-label">Report descriptor</label>
+                        </div>
+                        <div class="col-8">
+                            <textarea class="form-control font-monospace" id="custom_descriptor_input" rows="10" spellcheck="false" placeholder="05 01 09 02 A1 01 ..."></textarea>
+                            <div class="form-text" id="custom_descriptor_status"></div>
+                        </div>
+                    </div>
+                    <div class="row mt-3">
+                        <div class="col-4 text-end">
+                            <label for="custom_vendor_id_input" class="col-form-label">Vendor ID</label>
+                        </div>
+                        <div class="col-auto">
+                            <input type="text" class="form-control font-monospace" id="custom_vendor_id_input" size="8" placeholder="0x0000">
+                        </div>
+                        <div class="col-auto">
+                            <label for="custom_product_id_input" class="col-form-label">Product ID</label>
+                        </div>
+                        <div class="col-auto">
+                            <input type="text" class="form-control font-monospace" id="custom_product_id_input" size="8" placeholder="0x0000">
+                        </div>
+                        <div class="col-12 offset-4 form-text">0x0000 for HID Remapper's own. Changes to the emulated device type take effect after the device is reconnected.</div>
                     </div>
                 </div>
                 <div class="row mt-3">

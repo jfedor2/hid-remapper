@@ -25,8 +25,6 @@ import time
 
 import hid
 
-VENDOR_ID = 0xCAFE
-PRODUCT_ID = 0xBAF2
 CONFIG_USAGE_PAGE = 0xFF00
 CONFIG_USAGE = 0x0020
 REPORT_ID_CONFIG = 100
@@ -83,7 +81,8 @@ class Device:
     def __init__(self, name=None):
         devices = [
             d
-            for d in hid.enumerate(VENDOR_ID, PRODUCT_ID)
+            # any VID:PID: the emulated device type can change it
+            for d in hid.enumerate()
             if d["usage_page"] == CONFIG_USAGE_PAGE
             and d["usage"] == CONFIG_USAGE
             and (name is None or name in (d["product_string"] or ""))

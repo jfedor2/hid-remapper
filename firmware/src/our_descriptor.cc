@@ -2,6 +2,7 @@
 
 #include "globals.h"
 #include "our_descriptor.h"
+#include "descriptor_parser.h"
 #include "ps_auth.h"
 #include "quirks.h"
 #include "remapper.h"
@@ -643,6 +644,73 @@ void stadia_sanitize_report(uint8_t report_id, uint8_t* buffer, uint16_t len) {
     if (buffer[6] == 0) {
         buffer[6] = 1;
     }
+}
+
+#ifdef CONFIG_PB
+// Allocated only when the custom descriptor is in use. It's a copy because
+// the one in the config can change while the device runs.
+static uint8_t* custom_report_descriptor = nullptr;
+static bool custom_descriptor_stale = false;
+
+// Output (and feature) reports from the host go to the output usages of the
+// devices connected to us, like the keyboard LEDs do.
+void custom_handle_set_report(uint8_t report_id, const uint8_t* buffer, uint16_t reqlen) {
+    handle_received_report(buffer, reqlen, OUR_OUT_INTERFACE, report_id);
+}
+
+static our_descriptor_def_t custom_descriptor_def = {
+    .idx = CUSTOM_DESCRIPTOR_NUMBER,
+    .descriptor = nullptr,
+    .descriptor_length = 0,
+    .handle_received_report = do_handle_received_report,
+    .handle_set_report = custom_handle_set_report,
+};
+
+bool activate_custom_descriptor() {
+    if (custom_descriptor.empty() ||
+        (custom_descriptor.size() > CUSTOM_DESCRIPTOR_MAX_SIZE) ||
+        !validate_custom_descriptor(custom_descriptor.data(), custom_descriptor.size())) {
+        return false;
+    }
+    delete[] custom_report_descriptor;
+    custom_report_descriptor = new uint8_t[custom_descriptor.size()];
+    memcpy(custom_report_descriptor, custom_descriptor.data(), custom_descriptor.size());
+    custom_descriptor_def.descriptor = custom_report_descriptor;
+    custom_descriptor_def.descriptor_length = custom_descriptor.size();
+    custom_descriptor_def.vid = custom_vendor_id;
+    custom_descriptor_def.pid = custom_product_id;
+    custom_descriptor_stale = false;
+    return true;
+}
+
+void update_custom_descriptor_stale() {
+    custom_descriptor_stale =
+        (custom_descriptor.size() != custom_descriptor_def.descriptor_length) ||
+        ((custom_report_descriptor != nullptr) && (memcmp(custom_descriptor.data(), custom_report_descriptor, custom_descriptor.size()) != 0)) ||
+        (custom_vendor_id != custom_descriptor_def.vid) ||
+        (custom_product_id != custom_descriptor_def.pid);
+}
+#endif
+
+const our_descriptor_def_t* get_our_descriptor(uint8_t number) {
+#ifdef CONFIG_PB
+    if (number == CUSTOM_DESCRIPTOR_NUMBER) {
+        return &custom_descriptor_def;
+    }
+#endif
+    return &our_descriptors[(number < NOUR_BUILTIN_DESCRIPTORS) ? number : 0];
+}
+
+bool our_descriptor_matches_config() {
+    if (our_descriptor != get_our_descriptor(our_descriptor_number)) {
+        return false;
+    }
+#ifdef CONFIG_PB
+    if ((our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) && custom_descriptor_stale) {
+        return false;
+    }
+#endif
+    return true;
 }
 
 const our_descriptor_def_t our_descriptors[] = {

@@ -19,9 +19,15 @@
 #define REPORT_ID_CONFIG 100
 #define REPORT_ID_MONITOR 101
 
-#define MAX_INPUT_REPORT_ID 3
-
+// Built-in descriptors, plus (with the protobuf config) one the user defines.
+#define NOUR_BUILTIN_DESCRIPTORS 6
+#ifdef CONFIG_PB
+#define CUSTOM_DESCRIPTOR_NUMBER 6
+#define NOUR_DESCRIPTORS 7
+#define CUSTOM_DESCRIPTOR_MAX_SIZE 1024
+#else
 #define NOUR_DESCRIPTORS 6
+#endif
 
 typedef void (*device_connected_t)(uint16_t interface, uint16_t vid, uint16_t pid);
 typedef void (*device_disconnected_t)(uint8_t dev_addr);
@@ -66,6 +72,19 @@ struct our_descriptor_def_t {
 };
 
 extern const our_descriptor_def_t our_descriptors[];
+
+const our_descriptor_def_t* get_our_descriptor(uint8_t number);
+// False if the config now asks for a different descriptor than the one the
+// host enumerated (it takes effect after a reboot), so reports shouldn't be sent.
+bool our_descriptor_matches_config();
+
+#ifdef CONFIG_PB
+// Makes the custom descriptor in the config the one used for the custom
+// device type. Call at boot. Returns false if it isn't valid.
+bool activate_custom_descriptor();
+// Call when the config changes.
+void update_custom_descriptor_stale();
+#endif
 
 extern const uint8_t config_report_descriptor[];
 extern const uint32_t config_report_descriptor_length;

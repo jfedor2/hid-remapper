@@ -17,6 +17,9 @@ const DEFAULT_TAP_HOLD_THRESHOLD = 200000;
 const DEFAULT_GPIO_DEBOUNCE_TIME = 5;
 const DEFAULT_SCALING = 1000;
 const DEFAULT_MACRO_ENTRY_DURATION = 1;
+const CUSTOM_DESCRIPTOR_NUMBER = 6;
+const CUSTOM_DESCRIPTOR_MAX_SIZE = 1024;
+const STATUS_DECODE_ERROR = 6;
 
 const NLAYERS = 8;
 const NMACROS = 32;
@@ -118,6 +121,9 @@ let config = {
     'gpio_output_mode': 0,
     'input_labels': 0,
     'normalize_gamepad_inputs': true,
+    'custom_descriptor': '',
+    'custom_vendor_id': '0x0000',
+    'custom_product_id': '0x0000',
     mappings: [{
         'source_usage': '0x00000000',
         'target_usage': '0x00000000',
@@ -177,6 +183,9 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     document.getElementById("interval_override_dropdown").addEventListener("change", interval_override_onchange);
     document.getElementById("our_descriptor_number_dropdown").addEventListener("change", our_descriptor_number_onchange);
+    document.getElementById("custom_descriptor_input").addEventListener("input", custom_descriptor_oninput);
+    document.getElementById("custom_vendor_id_input").addEventListener("change", custom_id_onchange('custom_vendor_id'));
+    document.getElementById("custom_product_id_input").addEventListener("change", custom_id_onchange('custom_product_id'));
     document.getElementById("gpio_output_mode_dropdown").addEventListener("change", gpio_output_mode_onchange);
     document.getElementById("input_labels_dropdown").addEventListener("change", input_labels_onchange("input_labels_dropdown"));
     document.getElementById("input_labels_modal_dropdown").addEventListener("change", input_labels_onchange("input_labels_modal_dropdown"));
@@ -306,7 +315,12 @@ async function save_to_device() {
             save_to_device_checkmark_timeout_id = null;
         }, 3000);
     } catch (e) {
-        display_error(e);
+        if ((e instanceof pbdev.StatusError) && (e.status == STATUS_DECODE_ERROR) &&
+            (config['our_descriptor_number'] == CUSTOM_DESCRIPTOR_NUMBER)) {
+            display_error(e.message + ' Check the custom report descriptor: input reports can be at most 64 bytes (including the report ID), report counts at most 1024, report sizes at most 32 bits, usage ranges at most 4096 usages, and if any report has an ID, they all need one.');
+        } else {
+            display_error(e);
+        }
     }
 
     if (device != null) {
@@ -367,6 +381,9 @@ function config_from_pb(c, pb) {
         'gpio_output_mode': optional_field(c, 'gpio_output_mode', 0),
         'input_labels': config['input_labels'],  // a UI setting, not stored on the device
         'normalize_gamepad_inputs': optional_field(c, 'normalize_gamepad_inputs', true),
+        'custom_descriptor': format_descriptor(c.custom_descriptor),
+        'custom_vendor_id': hex(optional_field(c, 'custom_vendor_id', 0), 4),
+        'custom_product_id': hex(optional_field(c, 'custom_product_id', 0), 4),
         'mappings': c.mappings.map((m) => ({
             'target_usage': hex(m.target_usage, 8),
             'source_usage': hex(m.source_usage, 8),
@@ -452,6 +469,9 @@ function config_to_pb(cfg) {
         'ignore_auth_dev_inputs': cfg['ignore_auth_dev_inputs'],
         'gpio_output_mode': cfg['gpio_output_mode'],
         'normalize_gamepad_inputs': cfg['normalize_gamepad_inputs'],
+        'custom_descriptor': Uint8Array.from(parse_descriptor_text(cfg['custom_descriptor'] ?? '')),
+        'custom_vendor_id': parseInt(cfg['custom_vendor_id'] ?? '0', 16),
+        'custom_product_id': parseInt(cfg['custom_product_id'] ?? '0', 16),
     };
 }
 
@@ -498,6 +518,61 @@ function set_config_ui_state() {
     document.getElementById('input_labels_dropdown').value = config['input_labels'];
     document.getElementById('input_labels_modal_dropdown').value = config['input_labels'];
     document.getElementById('normalize_gamepad_inputs_checkbox').checked = config['normalize_gamepad_inputs'];
+    document.getElementById('custom_descriptor_settings').classList.toggle('d-none', config['our_descriptor_number'] != CUSTOM_DESCRIPTOR_NUMBER);
+    document.getElementById('custom_descriptor_input').value = config['custom_descriptor'] ?? '';
+    document.getElementById('custom_vendor_id_input').value = config['custom_vendor_id'] ?? '0x0000';
+    document.getElementById('custom_product_id_input').value = config['custom_product_id'] ?? '0x0000';
+    show_custom_descriptor_status();
+}
+
+// Hex bytes, as in "05 01 09 02" or "0x05, 0x01, // Usage Page (...)":
+// // and /* */ comments are ignored, so descriptors can be pasted from C
+// source or from descriptor tools' output.
+function parse_descriptor_text(text) {
+    const without_comments = text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+    const tokens = without_comments.split(/[\s,]+/).filter((x) => x.length > 0);
+    return tokens.map((token) => {
+        if (!/^(0x)?[0-9a-f]{1,2}$/i.test(token)) {
+            throw new Error('"' + token + '" is not a hex byte.');
+        }
+        return parseInt(token.replace(/^0x/i, ''), 16);
+    });
+}
+
+function format_descriptor(bytes) {
+    let lines = [];
+    for (let i = 0; i < bytes.length; i += 16) {
+        lines.push(Array.from(bytes.slice(i, i + 16)).map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' '));
+    }
+    return lines.join('\n');
+}
+
+function show_custom_descriptor_status() {
+    const status = document.getElementById('custom_descriptor_status');
+    try {
+        const bytes = parse_descriptor_text(config['custom_descriptor'] ?? '');
+        status.innerText = bytes.length + ' bytes' + (bytes.length > CUSTOM_DESCRIPTOR_MAX_SIZE ? ' (too long, at most ' + CUSTOM_DESCRIPTOR_MAX_SIZE + ')' : '') + '.';
+        status.classList.toggle('text-danger', bytes.length > CUSTOM_DESCRIPTOR_MAX_SIZE);
+    } catch (e) {
+        status.innerText = e.message;
+        status.classList.add('text-danger');
+    }
+}
+
+function custom_descriptor_oninput() {
+    config['custom_descriptor'] = document.getElementById('custom_descriptor_input').value;
+    show_custom_descriptor_status();
+}
+
+function custom_id_onchange(field) {
+    return function () {
+        const element = document.getElementById(field + '_input');
+        const value = parseInt(element.value, 16);
+        if (Number.isInteger(value) && (value >= 0) && (value <= 0xFFFF)) {
+            config[field] = hex(value, 4);
+        }
+        element.value = config[field];
+    };
 }
 
 function set_mappings_ui_state() {

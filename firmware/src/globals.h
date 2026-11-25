@@ -65,6 +65,11 @@ extern uint16_t digipot_state[NDIGIPOTS];
 
 extern std::vector<quirk_t> quirks;
 
+// The user-defined descriptor (our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER).
+extern std::vector<uint8_t> custom_descriptor;
+extern uint16_t custom_vendor_id;  // 0 = default
+extern uint16_t custom_product_id;
+
 extern bool boot_protocol_keyboard;
 extern bool boot_protocol_updated;
 

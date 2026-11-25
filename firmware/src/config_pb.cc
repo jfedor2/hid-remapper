@@ -10,6 +10,7 @@
 #include "config.h"
 #include "config.pb.h"
 #include "crc.h"
+#include "descriptor_parser.h"
 #include "globals.h"
 #include "interval_override.h"
 #include "our_descriptor.h"
@@ -52,6 +53,9 @@ struct staged_config_t {
     bool ignore_auth_dev_inputs = false;
     uint8_t gpio_output_mode = 0;
     bool normalize_gamepad_inputs = true;
+    std::vector<uint8_t> custom_descriptor;
+    uint16_t custom_vendor_id = 0;
+    uint16_t custom_product_id = 0;
 };
 
 // Decoding
@@ -195,6 +199,15 @@ static bool decode_quirk(pb_istream_t* stream, const pb_field_t* field, void** a
     return true;
 }
 
+static bool decode_bytes(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* bytes = (std::vector<uint8_t>*) *arg;
+    if (stream->bytes_left > CUSTOM_DESCRIPTOR_MAX_SIZE) {
+        return false;
+    }
+    bytes->resize(stream->bytes_left);
+    return pb_read(stream, bytes->data(), bytes->size());
+}
+
 static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& staged) {
     hid_remapper_Config c = hid_remapper_Config_init_zero;
     c.mappings.funcs.decode = decode_mapping;
@@ -205,6 +218,8 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     c.expressions.arg = &staged;
     c.quirks.funcs.decode = decode_quirk;
     c.quirks.arg = &staged;
+    c.custom_descriptor.funcs.decode = decode_bytes;
+    c.custom_descriptor.arg = &staged.custom_descriptor;
 
     pb_istream_t stream = pb_istream_from_buffer(data, len);
     if (!pb_decode(&stream, hid_remapper_Config_fields, &c)) {
@@ -256,6 +271,25 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     if (c.has_normalize_gamepad_inputs) {
         staged.normalize_gamepad_inputs = c.normalize_gamepad_inputs;
     }
+    if (c.has_custom_vendor_id) {
+        if (c.custom_vendor_id > 0xFFFF) {
+            return false;
+        }
+        staged.custom_vendor_id = c.custom_vendor_id;
+    }
+    if (c.has_custom_product_id) {
+        if (c.custom_product_id > 0xFFFF) {
+            return false;
+        }
+        staged.custom_product_id = c.custom_product_id;
+    }
+    // The custom descriptor is only checked when it's selected, so that one
+    // that's being worked on can be kept while using another device type.
+    if ((staged.our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) &&
+        !validate_custom_descriptor(staged.custom_descriptor.data(), staged.custom_descriptor.size())) {
+        printf("config: custom descriptor doesn't validate\n");
+        return false;
+    }
 
     return true;
 }
@@ -302,6 +336,12 @@ bool apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
     ignore_auth_dev_inputs = staged.ignore_auth_dev_inputs;
     gpio_output_mode = staged.gpio_output_mode;
     normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
+    custom_descriptor.swap(staged.custom_descriptor);
+    custom_vendor_id = staged.custom_vendor_id;
+    custom_product_id = staged.custom_product_id;
+    if (!at_boot) {
+        update_custom_descriptor_stale();
+    }
 
     // Free the old config.
     staged = staged_config_t();
@@ -465,6 +505,14 @@ static bool encode_quirks(pb_ostream_t* stream, const pb_field_t* field, void* c
     return true;
 }
 
+static bool encode_custom_descriptor(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    if (custom_descriptor.empty()) {
+        return true;
+    }
+    return pb_encode_tag_for_field(stream, field) &&
+           pb_encode_string(stream, custom_descriptor.data(), custom_descriptor.size());
+}
+
 static void fill_config_message(hid_remapper_Config* c) {
     *c = hid_remapper_Config_init_zero;
     c->mappings.funcs.encode = encode_mappings;
@@ -494,6 +542,15 @@ static void fill_config_message(hid_remapper_Config* c) {
     c->gpio_output_mode = gpio_output_mode;
     c->has_normalize_gamepad_inputs = true;
     c->normalize_gamepad_inputs = normalize_gamepad_inputs;
+    c->custom_descriptor.funcs.encode = encode_custom_descriptor;
+    if (custom_vendor_id != 0) {
+        c->has_custom_vendor_id = true;
+        c->custom_vendor_id = custom_vendor_id;
+    }
+    if (custom_product_id != 0) {
+        c->has_custom_product_id = true;
+        c->custom_product_id = custom_product_id;
+    }
 }
 
 struct slot_ostream_state_t {

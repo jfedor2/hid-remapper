@@ -63,12 +63,29 @@ std::vector<tap_hold_usage_t> tap_hold_usages;
 
 std::vector<usage_usage_def_t> our_array_range_usages;
 
-// report_id -> ...
-uint8_t* reports[MAX_INPUT_REPORT_ID + 1];
-uint8_t* prev_reports[MAX_INPUT_REPORT_ID + 1];
-uint8_t* report_masks_relative[MAX_INPUT_REPORT_ID + 1];
-uint8_t* report_masks_absolute[MAX_INPUT_REPORT_ID + 1];
-uint16_t report_sizes[MAX_INPUT_REPORT_ID + 1];
+// The input reports of our descriptor. There are usually only a few, but
+// their report IDs can be anything from 1 to 255, so they're a short list
+// rather than arrays indexed by report ID.
+struct our_report_t {
+    uint8_t id;
+    uint16_t size;
+    uint8_t* buffer;  // report, previous report, relative mask, absolute mask: size bytes each
+
+    uint8_t* data() const { return buffer; }
+    uint8_t* prev() const { return buffer + size; }
+    uint8_t* relative_mask() const { return buffer + 2 * size; }
+    uint8_t* absolute_mask() const { return buffer + 3 * size; }
+};
+std::vector<our_report_t> our_reports;
+
+static our_report_t* find_our_report(uint8_t report_id) {
+    for (auto& report : our_reports) {
+        if (report.id == report_id) {
+            return &report;
+        }
+    }
+    return nullptr;
+}
 
 #define OR_BUFSIZE 8
 uint8_t outgoing_reports[OR_BUFSIZE][MAX_REPORT_SIZE + 1];
@@ -76,7 +93,6 @@ uint8_t or_head = 0;
 uint8_t or_tail = 0;
 uint8_t or_items = 0;
 
-std::vector<uint8_t> report_ids;
 
 #define MAX_INPUT_STATES 1024
 #define PREV_STATE_OFFSET MAX_INPUT_STATES
@@ -178,13 +194,13 @@ inline void put_bits(uint8_t* data, int len, uint16_t bitpos, uint8_t size, uint
     }
 }
 
-bool needs_to_be_sent(uint8_t report_id) {
-    uint8_t* report = reports[report_id];
-    uint8_t* prev_report = prev_reports[report_id];
-    uint8_t* relative = report_masks_relative[report_id];
-    uint8_t* absolute = report_masks_absolute[report_id];
+bool needs_to_be_sent(const our_report_t& our_report) {
+    uint8_t* report = our_report.data();
+    uint8_t* prev_report = our_report.prev();
+    uint8_t* relative = our_report.relative_mask();
+    uint8_t* absolute = our_report.absolute_mask();
 
-    for (int i = 0; i < report_sizes[report_id]; i++) {
+    for (int i = 0; i < our_report.size; i++) {
         if ((report[i] & relative[i]) || ((report[i] & absolute[i]) != (prev_report[i] & absolute[i]))) {
             return true;
         }
@@ -756,12 +772,16 @@ void set_mapping_from_config() {
             bool handled = false;
             for (auto const& array_usage : our_array_range_usages) {
                 if ((target >= array_usage.usage) && (target <= array_usage.usage_def.usage_maximum)) {
+                    our_report_t* our_report = find_our_report(array_usage.usage_def.report_id);
+                    if (our_report == nullptr) {
+                        break;
+                    }
                     rev_map.our_usages.push_back((out_usage_def_t){
-                        .data = reports[array_usage.usage_def.report_id],
-                        .len = report_sizes[array_usage.usage_def.report_id],
+                        .data = our_report->data(),
+                        .len = our_report->size,
                         .size = array_usage.usage_def.size,
                         .bitpos = array_usage.usage_def.bitpos,
-                        .array_count = array_usage.usage_def.count,
+                        .array_count = (uint8_t) std::min<uint32_t>(array_usage.usage_def.count, 255),
                         .array_index = array_usage.usage_def.logical_minimum + target - array_usage.usage,
                     });
                     handled = true;
@@ -772,13 +792,16 @@ void set_mapping_from_config() {
                 auto search = our_usages_flat.find(target);
                 if (search != our_usages_flat.end()) {
                     const usage_def_t& our_usage = search->second;
-                    rev_map.our_usages.push_back((out_usage_def_t){
-                        .data = reports[our_usage.report_id],
-                        .len = report_sizes[our_usage.report_id],
-                        .size = our_usage.size,
-                        .bitpos = our_usage.bitpos,
-                    });
-                    rev_map.is_relative = our_usage.is_relative;
+                    our_report_t* our_report = find_our_report(our_usage.report_id);
+                    if (our_report != nullptr) {
+                        rev_map.our_usages.push_back((out_usage_def_t){
+                            .data = our_report->data(),
+                            .len = our_report->size,
+                            .size = our_usage.size,
+                            .bitpos = our_usage.bitpos,
+                        });
+                        rev_map.is_relative = our_usage.is_relative;
+                    }
                 }
             }
         }
@@ -795,10 +818,10 @@ void set_mapping_from_config() {
     update_their_descriptor_derivates();
 }
 
-bool differ_on_absolute(const uint8_t* report1, const uint8_t* report2, uint8_t report_id) {
-    uint8_t* absolute = report_masks_absolute[report_id];
+bool differ_on_absolute(const uint8_t* report1, const uint8_t* report2, const our_report_t& our_report) {
+    uint8_t* absolute = our_report.absolute_mask();
 
-    for (int i = 0; i < report_sizes[report_id]; i++) {
+    for (int i = 0; i < our_report.size; i++) {
         if ((report1[i] & absolute[i]) != (report2[i] & absolute[i])) {
             return true;
         }
@@ -807,24 +830,25 @@ bool differ_on_absolute(const uint8_t* report1, const uint8_t* report2, uint8_t 
     return false;
 }
 
-void aggregate_relative(uint8_t* prev_report, const uint8_t* report, uint8_t report_id) {
-    for (auto const& [usage, usage_def] : our_usages[report_id]) {
+void aggregate_relative(uint8_t* prev_report, const uint8_t* report, const our_report_t& our_report) {
+    uint16_t report_size = our_report.size;
+    for (auto const& [usage, usage_def] : our_usages[our_report.id]) {
         if (usage_def.is_relative) {
-            int32_t val1 = get_bits(report, report_sizes[report_id], usage_def.bitpos, usage_def.size);
+            int32_t val1 = get_bits(report, report_size, usage_def.bitpos, usage_def.size);
             if (usage_def.logical_minimum < 0) {
                 if (val1 & (1 << (usage_def.size - 1))) {
                     val1 |= 0xFFFFFFFF << usage_def.size;
                 }
             }
             if (val1) {
-                int32_t val2 = get_bits(prev_report, report_sizes[report_id], usage_def.bitpos, usage_def.size);
+                int32_t val2 = get_bits(prev_report, report_size, usage_def.bitpos, usage_def.size);
                 if (usage_def.logical_minimum < 0) {
                     if (val2 & (1 << (usage_def.size - 1))) {
                         val2 |= 0xFFFFFFFF << usage_def.size;
                     }
                 }
 
-                put_bits(prev_report, report_sizes[report_id], usage_def.bitpos, usage_def.size, val1 + val2);
+                put_bits(prev_report, report_size, usage_def.bitpos, usage_def.size, val1 + val2);
             }
         }
     }
@@ -1424,12 +1448,12 @@ void process_mapping(bool auto_repeat) {
                 bool handled = false;
                 for (auto const& array_usage : our_array_range_usages) {
                     if ((usage >= array_usage.usage) && (usage <= array_usage.usage_def.usage_maximum)) {
-                        const uint8_t report_id = array_usage.usage_def.report_id;
-                        for (unsigned int i = 0; i < array_usage.usage_def.count; i++) {
-                            int32_t existing_val = get_bits(reports[report_id], report_sizes[report_id], array_usage.usage_def.bitpos + i * array_usage.usage_def.size, array_usage.usage_def.size);
+                        our_report_t* our_report = find_our_report(array_usage.usage_def.report_id);
+                        for (unsigned int i = 0; (our_report != nullptr) && (i < array_usage.usage_def.count); i++) {
+                            int32_t existing_val = get_bits(our_report->data(), our_report->size, array_usage.usage_def.bitpos + i * array_usage.usage_def.size, array_usage.usage_def.size);
                             // theoretically zero could be a valid index, but let's ignore that for now
                             if (existing_val == 0) {
-                                put_bits(reports[report_id], report_sizes[report_id], array_usage.usage_def.bitpos + i * array_usage.usage_def.size, array_usage.usage_def.size, array_usage.usage_def.logical_minimum + usage - array_usage.usage);
+                                put_bits(our_report->data(), our_report->size, array_usage.usage_def.bitpos + i * array_usage.usage_def.size, array_usage.usage_def.size, array_usage.usage_def.logical_minimum + usage - array_usage.usage);
                                 break;
                             }
                         }
@@ -1442,7 +1466,10 @@ void process_mapping(bool auto_repeat) {
                     auto search = our_usages_flat.find(usage);
                     if (search != our_usages_flat.end()) {
                         const usage_def_t& our_usage = search->second;
-                        put_bits((uint8_t*) reports[our_usage.report_id], report_sizes[our_usage.report_id], our_usage.bitpos, our_usage.size, 1);
+                        our_report_t* our_report = find_our_report(our_usage.report_id);
+                        if (our_report != nullptr) {
+                            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, 1);
+                        }
                     }
                 }
             }
@@ -1458,7 +1485,10 @@ void process_mapping(bool auto_repeat) {
 
     if (have_dpad) {
         uint8_t dpad_val = dpad_table[dpad_state];
-        put_bits(reports[our_dpad_usage.report_id], report_sizes[our_dpad_usage.report_id], our_dpad_usage.bitpos, our_dpad_usage.size, dpad_val);
+        our_report_t* our_report = find_our_report(our_dpad_usage.report_id);
+        if (our_report != nullptr) {
+            put_bits(our_report->data(), our_report->size, our_dpad_usage.bitpos, our_dpad_usage.size, dpad_val);
+        }
     }
 
     for (auto state : relative_usages) {
@@ -1470,8 +1500,12 @@ void process_mapping(bool auto_repeat) {
             continue;
         }
         usage_def_t& our_usage = our_usages_flat[usage];
+        our_report_t* our_report = find_our_report(our_usage.report_id);
+        if (our_report == nullptr) {
+            continue;
+        }
         // XXX I don't think this is necessary now that we only do process_mapping once per frame (existing_val is always zero)
-        int32_t existing_val = get_bits((uint8_t*) reports[our_usage.report_id], report_sizes[our_usage.report_id], our_usage.bitpos, our_usage.size);
+        int32_t existing_val = get_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size);
         if (our_usage.logical_minimum < 0) {
             if (existing_val & (1 << (our_usage.size - 1))) {
                 existing_val |= 0xFFFFFFFF << our_usage.size;
@@ -1480,16 +1514,17 @@ void process_mapping(bool auto_repeat) {
         int32_t truncated = accumulated_val / 1000;
         accumulated_val -= truncated * 1000;
         if (truncated != 0) {
-            put_bits((uint8_t*) reports[our_usage.report_id], report_sizes[our_usage.report_id], our_usage.bitpos, our_usage.size, existing_val + truncated);
+            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, existing_val + truncated);
         }
     }
 
-    for (unsigned int i = 0; i < report_ids.size(); i++) {  // XXX what order should we go in? maybe keyboard first so that mappings to ctrl-left click work as expected?
-        uint8_t report_id = report_ids[i];
+    for (auto const& our_report : our_reports) {  // XXX what order should we go in? maybe keyboard first so that mappings to ctrl-left click work as expected?
+        uint8_t report_id = our_report.id;
+        uint8_t* report = our_report.data();
         if (our_descriptor->sanitize_report != nullptr) {
-            our_descriptor->sanitize_report(report_id, reports[report_id], report_sizes[report_id]);
+            our_descriptor->sanitize_report(report_id, report, our_report.size);
         }
-        if (needs_to_be_sent(report_id)) {
+        if (needs_to_be_sent(our_report)) {
             if (or_items == OR_BUFSIZE) {
                 printf("overflow!\n");
                 break;
@@ -1497,20 +1532,20 @@ void process_mapping(bool auto_repeat) {
             uint8_t prev = (or_tail + OR_BUFSIZE - 1) % OR_BUFSIZE;
             if ((or_items > 0) &&
                 (outgoing_reports[prev][0] == report_id) &&
-                !differ_on_absolute(outgoing_reports[prev] + 1, reports[report_id], report_id)) {
-                aggregate_relative(outgoing_reports[prev] + 1, reports[report_id], report_id);
+                !differ_on_absolute(outgoing_reports[prev] + 1, report, our_report)) {
+                aggregate_relative(outgoing_reports[prev] + 1, report, our_report);
             } else {
                 outgoing_reports[or_tail][0] = report_id;
-                memcpy(outgoing_reports[or_tail] + 1, reports[report_id], report_sizes[report_id]);
-                memcpy(prev_reports[report_id], reports[report_id], report_sizes[report_id]);
+                memcpy(outgoing_reports[or_tail] + 1, report, our_report.size);
+                memcpy(our_report.prev(), report, our_report.size);
                 or_tail = (or_tail + 1) % OR_BUFSIZE;
                 or_items++;
             }
         }
         if (our_descriptor->clear_report != nullptr) {
-            our_descriptor->clear_report(reports[report_id], report_id, report_sizes[report_id]);
+            our_descriptor->clear_report(report, report_id, our_report.size);
         } else {
-            memset(reports[report_id], 0, report_sizes[report_id]);
+            memset(report, 0, our_report.size);
         }
     }
 
@@ -1534,8 +1569,9 @@ bool send_report(send_report_t do_send_report) {
     uint8_t report_id = outgoing_reports[or_head][0];
 
     bool sent = false;
-    if (our_descriptor == &our_descriptors[our_descriptor_number]) {
-        sent = do_send_report(0, outgoing_reports[or_head], report_sizes[report_id] + 1);
+    our_report_t* our_report = find_our_report(report_id);
+    if ((our_report != nullptr) && our_descriptor_matches_config()) {
+        sent = do_send_report(0, outgoing_reports[or_head], our_report->size + 1);
     }
 
     // XXX even if not sent?
@@ -2156,20 +2192,10 @@ void parse_our_descriptor() {
     our_array_range_usages.clear();
     have_dpad = false;
 
-    for (unsigned int i = 0; i < report_ids.size(); i++) {
-        uint8_t report_id = report_ids[i];
-        delete[] reports[report_id];
-        delete[] prev_reports[report_id];
-        delete[] report_masks_relative[report_id];
-        delete[] report_masks_absolute[report_id];
+    for (auto const& our_report : our_reports) {
+        delete[] our_report.buffer;
     }
-
-    report_ids.clear();
-    memset(report_sizes, 0, sizeof(report_sizes));
-    memset(reports, 0, sizeof(reports));
-    memset(prev_reports, 0, sizeof(prev_reports));
-    memset(report_masks_relative, 0, sizeof(report_masks_relative));
-    memset(report_masks_absolute, 0, sizeof(report_masks_absolute));
+    std::vector<our_report_t>().swap(our_reports);
 
     auto report_sizes_map = parse_descriptor(
         our_usages,
@@ -2179,22 +2205,22 @@ void parse_our_descriptor() {
         boot_protocol_keyboard ? boot_kb_report_descriptor : our_descriptor->descriptor,
         boot_protocol_keyboard ? boot_kb_report_descriptor_length : our_descriptor->descriptor_length);
 
+    our_reports.reserve(report_sizes_map[ReportType::INPUT].size());
     for (auto const& [report_id, size] : report_sizes_map[ReportType::INPUT]) {
-        report_sizes[report_id] = size;
-        reports[report_id] = new uint8_t[size];
-        memset(reports[report_id], 0, size);
-        prev_reports[report_id] = new uint8_t[size];
-        memset(prev_reports[report_id], 0, size);
-        report_masks_relative[report_id] = new uint8_t[size];
-        memset(report_masks_relative[report_id], 0, size);
-        report_masks_absolute[report_id] = new uint8_t[size];
-        memset(report_masks_absolute[report_id], 0, size);
-
-        report_ids.push_back(report_id);
+        our_report_t our_report = {
+            .id = report_id,
+            .size = size,
+            .buffer = new uint8_t[4 * size],
+        };
+        memset(our_report.buffer, 0, 4 * size);
+        our_reports.push_back(our_report);
     }
+    // send them in a fixed order (by report ID)
+    std::sort(our_reports.begin(), our_reports.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
 
     std::set<uint64_t> our_usage_ranges_set;
     for (auto const& [report_id, usage_map] : our_usages) {
+        our_report_t* our_report = find_our_report(report_id);
         for (auto const& [usage, usage_def] : usage_map) {
             if (usage_def.usage_maximum == 0) {
                 our_usages_flat[usage] = usage_def;
@@ -2208,10 +2234,13 @@ void parse_our_descriptor() {
                 }
                 our_usage_ranges_set.insert(((uint64_t) usage << 32) | (usage_def.usage_maximum ? usage_def.usage_maximum : usage));
 
+                if (our_report == nullptr) {
+                    continue;
+                }
                 if (usage_def.is_relative) {
-                    put_bits(report_masks_relative[report_id], report_sizes[report_id], usage_def.bitpos, usage_def.size, 0xFFFFFFFF);
+                    put_bits(our_report->relative_mask(), our_report->size, usage_def.bitpos, usage_def.size, 0xFFFFFFFF);
                 } else {
-                    put_bits(report_masks_absolute[report_id], report_sizes[report_id], usage_def.bitpos, usage_def.size, 0xFFFFFFFF);
+                    put_bits(our_report->absolute_mask(), our_report->size, usage_def.bitpos, usage_def.size, 0xFFFFFFFF);
                 }
             } else {  // array range
                 our_array_range_usages.push_back((usage_usage_def_t){
@@ -2219,7 +2248,9 @@ void parse_our_descriptor() {
                     .usage_def = usage_def,
                 });
                 our_usage_ranges_set.insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
-                put_bits(report_masks_absolute[report_id], report_sizes[report_id], usage_def.bitpos, usage_def.size * usage_def.count, 0xFFFFFFFF);
+                if (our_report != nullptr) {
+                    put_bits(our_report->absolute_mask(), our_report->size, usage_def.bitpos, usage_def.size * usage_def.count, 0xFFFFFFFF);
+                }
             }
         }
     }

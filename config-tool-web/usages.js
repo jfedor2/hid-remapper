@@ -646,5 +646,6 @@ Object.assign(usages[3], common_target_usages);
 Object.assign(usages[4], common_target_usages);
 Object.assign(usages[5], common_target_usages);
 usages[1] = usages[0]; // absolute mouse & keyboard is the same as regular mouse & keyboard
+usages[6] = { ...common_target_usages }; // custom: the descriptor's own usages come from the device
 
 export default usages;

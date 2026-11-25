@@ -34,6 +34,14 @@ message Config {
     optional bool ignore_auth_dev_inputs = 12;
     optional uint32 gpio_output_mode = 13;
     optional bool normalize_gamepad_inputs = 14;
+
+    // Used when our_descriptor_number is 6 ("custom"). The descriptor must
+    // validate (see validate_custom_descriptor() in the firmware), at most
+    // 1024 bytes, every input report at most 64 bytes including the report ID.
+    // Takes effect after a reboot, like our_descriptor_number.
+    bytes custom_descriptor = 15;
+    optional uint32 custom_vendor_id = 16;  // absent or 0: HID Remapper's own
+    optional uint32 custom_product_id = 17;
 }
 
 message Mapping {

@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <cstring>
 #include <deque>
+#include <vector>
 
 #include "descriptor_parser.h"
 #include "globals.h"
@@ -200,6 +202,9 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
         if (item_size == 3) {
             item_size = 4;
         }
+        if (idx + 1 + item_size > len) {
+            break;  // truncated item
+        }
         uint32_t value = 0;
         idx++;
         for (int i = 0; i < item_size; i++) {
@@ -386,6 +391,123 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
     }
 
     return bitpos;
+}
+
+// A user-defined descriptor for our side: walk it cheaply first, so that the
+// parser and the code using its output don't get fed something that makes
+// them loop for a very long time or that doesn't fit our buffers.
+bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
+    const uint32_t MAX_REPORT_SIZE_BITS = 32;
+    const uint32_t MAX_REPORT_COUNT = 1024;
+    const uint32_t MAX_USAGE_RANGE = 4096;
+
+    uint32_t report_size = 0;
+    uint32_t report_count = 0;
+    uint32_t usage_page = 0;
+    uint32_t usage_minimum = 0;
+    uint32_t usage_maximum = 0;
+    bool have_usage_minimum = false;
+    bool have_usage_maximum = false;
+    bool any_report_id = false;
+    bool main_item_before_report_id = false;
+    bool any_input = false;
+    uint8_t report_id = 0;
+    // input report ID -> bits so far, only for the IDs used (usually a few)
+    std::vector<std::pair<uint8_t, uint32_t>> input_bits;
+
+    int idx = 0;
+    while (idx < len) {
+        if ((descriptor[idx] == 0) && (idx == len - 1)) {
+            break;  // trailing padding byte
+        }
+        if (descriptor[idx] == 0xFE) {
+            return false;  // long items aren't supported
+        }
+        uint8_t item = descriptor[idx] & 0xFC;
+        uint8_t item_size = descriptor[idx] & 0x03;
+        if (item_size == 3) {
+            item_size = 4;
+        }
+        if (idx + 1 + item_size > len) {
+            return false;
+        }
+        uint32_t value = 0;
+        for (int i = 0; i < item_size; i++) {
+            value |= descriptor[idx + 1 + i] << (i * 8);
+        }
+        idx += 1 + item_size;
+
+        switch (item) {
+            case HID_INPUT:
+            case HID_OUTPUT:
+            case HID_FEATURE:
+                if (have_usage_minimum && have_usage_maximum &&
+                    ((usage_maximum < usage_minimum) || (usage_maximum - usage_minimum >= MAX_USAGE_RANGE))) {
+                    return false;
+                }
+                if (!any_report_id) {
+                    main_item_before_report_id = true;
+                }
+                if (item == HID_INPUT) {
+                    any_input = true;
+                    auto it = std::find_if(input_bits.begin(), input_bits.end(), [report_id](auto const& x) { return x.first == report_id; });
+                    if (it == input_bits.end()) {
+                        input_bits.push_back({ report_id, 0 });
+                        it = input_bits.end() - 1;
+                    }
+                    it->second += report_size * report_count;
+                    // with a report ID, the ID takes one of the 64 bytes
+                    if (it->second > (uint32_t) ((report_id != 0) ? 63 : 64) * 8) {
+                        return false;
+                    }
+                }
+                have_usage_minimum = false;
+                have_usage_maximum = false;
+                break;
+            case HID_COLLECTION:
+            case HID_END_COLLECTION:
+                have_usage_minimum = false;
+                have_usage_maximum = false;
+                break;
+            case HID_USAGE_PAGE:
+                usage_page = value;
+                break;
+            case HID_REPORT_SIZE:
+                if (value > MAX_REPORT_SIZE_BITS) {
+                    return false;
+                }
+                report_size = value;
+                break;
+            case HID_REPORT_COUNT:
+                if (value > MAX_REPORT_COUNT) {
+                    return false;
+                }
+                report_count = value;
+                break;
+            case HID_REPORT_ID:
+                if ((value == 0) || (value > 0xFF)) {
+                    return false;
+                }
+                report_id = value;
+                any_report_id = true;
+                break;
+            case HID_USAGE_MINIMUM:
+                usage_minimum = (item_size <= 2) ? (usage_page << 16 | value) : value;
+                have_usage_minimum = true;
+                break;
+            case HID_USAGE_MAXIMUM:
+                usage_maximum = (item_size <= 2) ? (usage_page << 16 | value) : value;
+                have_usage_maximum = true;
+                break;
+        }
+    }
+
+    // Reports either all have IDs or none do.
+    if (any_report_id && main_item_before_report_id) {
+        return false;
+    }
+
+    return any_input;
 }
 
 void clear_descriptor_data(uint8_t dev_addr) {
