@@ -23,6 +23,8 @@ const uint8_t HID_USAGE_MINIMUM = 0x18;
 const uint8_t HID_USAGE_MAXIMUM = 0x28;
 const uint8_t HID_LOGICAL_MINIMUM = 0x14;
 const uint8_t HID_LOGICAL_MAXIMUM = 0x24;
+const uint8_t HID_PUSH = 0xA4;
+const uint8_t HID_POP = 0xB4;
 
 void mark_usage(
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>* usage_map,
@@ -164,6 +166,66 @@ static ReportType item_to_report_type(uint8_t item) {
     }
 }
 
+// Global items, saved and restored by Push and Pop.
+struct global_state_t {
+    uint32_t usage_page = 0;
+    uint32_t report_size = 0;
+    uint32_t report_count = 0;
+    uint8_t report_id = 0;
+    int32_t logical_minimum = 0;
+    int32_t logical_maximum = 0;
+    int32_t unsigned_logical_maximum = 0;
+};
+
+// Like Linux, a 1- or 2-byte usage is combined with a Usage Page when it's
+// read, and then again with the page in effect at the main item, unless a
+// usage after it already has that page. So "Usage, Usage Page, Input" puts
+// the usage on the later page (as the spec says), while "Usage Page A,
+// Usage, Usage Page B, Usage, Input" keeps the first usage on page A
+// (where the spec, and Windows, would move it to page B).
+struct local_usage_t {
+    uint32_t usage;
+    bool extended;  // 4-byte usage with its own page
+};
+
+static int32_t sign_extend(uint32_t value, uint8_t item_size) {
+    if (item_size == 0) {
+        return 0;
+    }
+    if (item_size >= 4) {
+        return (int32_t) value;
+    }
+    uint32_t sign_bit = 1u << (item_size * 8 - 1);
+    if (value & sign_bit) {
+        value |= ~((sign_bit << 1) - 1);
+    }
+    return (int32_t) value;
+}
+
+static void rebind_usage_page(local_usage_t& usage, uint32_t usage_page) {
+    usage.usage = (usage_page << 16) | (usage.usage & 0xFFFF);
+}
+
+static void apply_last_usage_page(std::deque<local_usage_t>& usages, local_usage_t& usage_minimum, local_usage_t& usage_maximum, uint32_t usage_page) {
+    for (auto it = usages.rbegin(); it != usages.rend(); it++) {
+        if (it->extended) {
+            continue;
+        }
+        if ((it->usage >> 16) == usage_page) {
+            break;
+        }
+        rebind_usage_page(*it, usage_page);
+    }
+    if (!usage_minimum.extended) {
+        rebind_usage_page(usage_minimum, usage_page);
+    }
+    if (!usage_maximum.extended) {
+        rebind_usage_page(usage_maximum, usage_page);
+    }
+}
+
+#define GLOBAL_STACK_SIZE 4
+
 std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_descriptor(
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& input_usage_map,
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& output_usage_map,
@@ -173,17 +235,15 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
     int len) {
     int idx = 0;
 
-    uint8_t report_id = 0;
     std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> bitpos;  // in/out/feature -> report_id -> bitpos
-    uint32_t report_size = 0;
-    uint32_t report_count = 0;
-    uint32_t usage_page = 0;
-    std::deque<uint32_t> usages;
-    uint32_t usage_minimum = 0;
-    uint32_t usage_maximum = 0;
-    int32_t logical_minimum = 0;
-    int32_t logical_maximum = 0;
-    int32_t unsigned_logical_maximum = 0;
+    global_state_t g;
+    global_state_t global_stack[GLOBAL_STACK_SIZE];
+    int global_stack_depth = 0;
+    std::deque<local_usage_t> usages;
+    local_usage_t usage_minimum = { 0, false };
+    local_usage_t usage_maximum = { 0, false };
+    bool have_usage_minimum = false;
+    bool have_usage_maximum = false;
     uint32_t collection_depth = 0;
     TlcClass tlc_class = TlcClass::UNKNOWN;
 
@@ -192,9 +252,33 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
     usage_map[ReportType::OUTPUT] = &output_usage_map;
     usage_map[ReportType::FEATURE] = &feature_usage_map;
 
+    auto clear_local_items = [&]() {
+        usages.clear();
+        usage_minimum = { 0, false };
+        usage_maximum = { 0, false };
+        have_usage_minimum = false;
+        have_usage_maximum = false;
+    };
+
+    // a usage, as read: combined with the current page unless it's extended
+    auto full_usage = [&g](uint32_t value, uint8_t item_size) -> local_usage_t {
+        if (item_size <= 2) {
+            return { (g.usage_page << 16) | value, false };
+        }
+        return { value, true };
+    };
+
     while (idx < len) {
         if (report_descriptor[idx] == 0 && idx == len - 1) {
             break;  // trailing padding byte
+        }
+
+        if (report_descriptor[idx] == 0xFE) {  // long item: skip it
+            if (idx + 2 >= len) {
+                break;
+            }
+            idx += 3 + report_descriptor[idx + 1];
+            continue;
         }
 
         uint8_t item = report_descriptor[idx] & 0xFC;
@@ -215,122 +299,134 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
             case HID_INPUT:
             case HID_OUTPUT:
             case HID_FEATURE: {
+                apply_last_usage_page(usages, usage_minimum, usage_maximum, g.usage_page);
                 ReportType report_type = item_to_report_type(item);
                 bool relative = value & (1 << 2);
-                if ((value & 0x03) == 0x02) {  // scalar
-                    if (usage_minimum && usage_maximum) {
-                        uint32_t usage = usage_minimum;
-                        for (uint32_t i = 0; i < report_count; i++) {
+                uint16_t& pos = bitpos[report_type][g.report_id];
+                // past this, mark_usage() ignores fields (see there)
+                uint32_t max_bitpos = 8 * ((g.report_id == 0) ? 64 : 63);
+                if (g.report_size == 0) {
+                    // Fields of no size: nothing to read, and the loops below
+                    // rely on every field moving the bit position forward.
+                } else if ((value & 0x03) == 0x02) {  // scalar
+                    if (have_usage_minimum && have_usage_maximum && usage_minimum.usage && usage_maximum.usage) {
+                        uint32_t usage = usage_minimum.usage;
+                        for (uint32_t i = 0; i < g.report_count; i++) {
+                            if (pos >= max_bitpos) {
+                                // nothing more to mark, just account for the rest of the fields
+                                pos += (uint16_t) (g.report_size * (g.report_count - i));
+                                break;
+                            }
                             mark_usage(
                                 usage_map[report_type],
                                 usage,
-                                report_id,
-                                bitpos[report_type][report_id],
-                                report_size,
+                                g.report_id,
+                                pos,
+                                g.report_size,
                                 relative,
-                                logical_minimum,
-                                logical_maximum,
+                                g.logical_minimum,
+                                g.logical_maximum,
                                 false,
                                 0,
                                 0,
                                 0,
                                 tlc_class);
 
-                            if (usage < usage_maximum) {
+                            if (usage < usage_maximum.usage) {
                                 usage++;
                             }
 
-                            bitpos[report_type][report_id] += report_size;
+                            pos += g.report_size;
                         }
                     } else if (!usages.empty()) {
                         uint32_t usage = 0;
-                        for (uint32_t i = 0; i < report_count; i++) {
+                        for (uint32_t i = 0; i < g.report_count; i++) {
+                            if (pos >= max_bitpos) {
+                                pos += (uint16_t) (g.report_size * (g.report_count - i));
+                                break;
+                            }
                             if (!usages.empty()) {
-                                usage = usages.front();
+                                usage = usages.front().usage;
                                 usages.pop_front();
                             }
 
                             mark_usage(
                                 usage_map[report_type],
                                 usage,
-                                report_id,
-                                bitpos[report_type][report_id],
-                                report_size,
+                                g.report_id,
+                                pos,
+                                g.report_size,
                                 relative,
-                                logical_minimum,
-                                logical_maximum,
+                                g.logical_minimum,
+                                g.logical_maximum,
                                 false,
                                 0,
                                 0,
                                 0,
                                 tlc_class);
 
-                            bitpos[report_type][report_id] += report_size;
+                            pos += g.report_size;
                         }
                     } else {
-                        bitpos[report_type][report_id] += report_size * report_count;
+                        pos += g.report_size * g.report_count;
                     }
                 } else if ((value & 0x03) == 0x00) {  // array
-                    if (usage_minimum && usage_maximum) {
+                    if (have_usage_minimum && have_usage_maximum && usage_minimum.usage && usage_maximum.usage) {
                         uint32_t effective_usage_maximum =
-                            std::min(usage_maximum, usage_minimum + unsigned_logical_maximum - logical_minimum);
+                            std::min(usage_maximum.usage, usage_minimum.usage + g.unsigned_logical_maximum - g.logical_minimum);
 
                         mark_usage(
                             usage_map[report_type],
-                            usage_minimum,
-                            report_id,
-                            bitpos[report_type][report_id],
-                            report_size,
+                            usage_minimum.usage,
+                            g.report_id,
+                            pos,
+                            g.report_size,
                             relative,
-                            logical_minimum,
-                            unsigned_logical_maximum,
+                            g.logical_minimum,
+                            g.unsigned_logical_maximum,
                             true,
-                            logical_minimum,
-                            report_count,
+                            g.logical_minimum,
+                            g.report_count,
                             effective_usage_maximum,
                             tlc_class);
                     } else if (!usages.empty()) {
-                        uint32_t usage = 0;
-                        for (int index = logical_minimum; index <= unsigned_logical_maximum; index++) {
-                            if (!usages.empty()) {
-                                usage = usages.front();
-                                usages.pop_front();
-                            }
+                        // Indexes past the end of the usage list don't map to
+                        // anything new, so stop there (the logical range can be huge).
+                        for (int index = g.logical_minimum; (index <= g.unsigned_logical_maximum) && !usages.empty(); index++) {
+                            uint32_t usage = usages.front().usage;
+                            usages.pop_front();
 
                             mark_usage(
                                 usage_map[report_type],
                                 usage,
-                                report_id,
-                                bitpos[report_type][report_id],
-                                report_size,
+                                g.report_id,
+                                pos,
+                                g.report_size,
                                 relative,
-                                logical_minimum,
-                                unsigned_logical_maximum,
+                                g.logical_minimum,
+                                g.unsigned_logical_maximum,
                                 true,
                                 index,
-                                report_count,
+                                g.report_count,
                                 0,
                                 tlc_class);
                         }
                     }
-                    bitpos[report_type][report_id] += report_size * report_count;
+                    pos += g.report_size * g.report_count;
                 } else {  // constant
-                    bitpos[report_type][report_id] += report_size * report_count;
+                    pos += g.report_size * g.report_count;
                 }
 
-                usages.clear();
-                usage_minimum = 0;
-                usage_maximum = 0;
+                clear_local_items();
                 break;
             }
             case HID_COLLECTION:
+                apply_last_usage_page(usages, usage_minimum, usage_maximum, g.usage_page);
                 if (collection_depth == 0) {
-                    tlc_class = usages.empty() ? TlcClass::UNKNOWN : tlc_class_for_usage(usages.front());
+                    tlc_class = usages.empty() ? TlcClass::UNKNOWN : tlc_class_for_usage(usages.front().usage);
                 }
                 collection_depth++;
-                usages.clear();
-                usage_minimum = 0;
-                usage_maximum = 0;
+                clear_local_items();
                 break;
             case HID_END_COLLECTION:
                 if (collection_depth > 0) {
@@ -339,47 +435,54 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                         tlc_class = TlcClass::UNKNOWN;
                     }
                 }
+                clear_local_items();
                 break;
             case HID_USAGE_PAGE:
-                usage_page = value;
+                g.usage_page = value & 0xFFFF;
                 break;
             case HID_REPORT_SIZE:
-                report_size = value;
+                g.report_size = value;
                 break;
             case HID_REPORT_ID:
-                report_id = value;
+                g.report_id = value;
                 has_report_id = true;
                 break;
             case HID_REPORT_COUNT:
-                report_count = value;
+                g.report_count = value;
                 break;
-            case HID_USAGE: {
-                uint32_t full_usage = item_size <= 2 ? usage_page << 16 | value : value;
-                usages.push_back(full_usage);
-                break;
-            }
-            case HID_USAGE_MINIMUM: {
-                uint32_t full_usage = item_size <= 2 ? usage_page << 16 | value : value;
-                usage_minimum = full_usage;
-                break;
-            }
-            case HID_USAGE_MAXIMUM: {
-                uint32_t full_usage = item_size <= 2 ? usage_page << 16 | value : value;
-                usage_maximum = full_usage;
-                break;
-            }
             case HID_LOGICAL_MINIMUM:
-                logical_minimum = value;
-                if (logical_minimum & (1 << (item_size * 8 - 1))) {
-                    logical_minimum |= 0xFFFFFFFF << item_size * 8;
-                }
+                g.logical_minimum = sign_extend(value, item_size);
                 break;
             case HID_LOGICAL_MAXIMUM:
-                // XXX for 32-bit items unsigned_logical_maximum can still be negative
-                logical_maximum = unsigned_logical_maximum = value;
-                if (logical_maximum & (1 << (item_size * 8 - 1))) {
-                    logical_maximum |= 0xFFFFFFFF << item_size * 8;
+                g.logical_maximum = sign_extend(value, item_size);
+                // Arrays use this one: Logical Maximum (255) is sometimes
+                // encoded as 25 FF, which is really -1.
+                // XXX for 32-bit items it can still be negative
+                g.unsigned_logical_maximum = value;
+                break;
+            case HID_PUSH:
+                // too deep: ignored, like a Push/Pop we don't support
+                if (global_stack_depth < GLOBAL_STACK_SIZE) {
+                    global_stack[global_stack_depth++] = g;
                 }
+                break;
+            case HID_POP:
+                if (global_stack_depth > 0) {
+                    g = global_stack[--global_stack_depth];
+                }
+                break;
+            case HID_USAGE:
+                // Delimiters are ignored, like Linux and macOS do: the
+                // alternatives in a delimiter set go to separate fields.
+                usages.push_back(full_usage(value, item_size));
+                break;
+            case HID_USAGE_MINIMUM:
+                usage_minimum = full_usage(value, item_size);
+                have_usage_minimum = true;
+                break;
+            case HID_USAGE_MAXIMUM:
+                usage_maximum = full_usage(value, item_size);
+                have_usage_maximum = true;
                 break;
         }
     }
@@ -400,10 +503,26 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
     const uint32_t MAX_REPORT_SIZE_BITS = 32;
     const uint32_t MAX_REPORT_COUNT = 1024;
     const uint32_t MAX_USAGE_RANGE = 4096;
+    // Every field with a usage becomes an entry in the parser's maps (~56
+    // bytes each on the device). Real descriptors have up to ~160 (our own
+    // mouse and keyboard descriptor 153), but within the other limits one
+    // could have tens of thousands and run the device out of memory at boot.
+    const uint32_t MAX_USAGE_FIELDS = 512;
+    uint32_t usage_fields = 0;
+    uint32_t usage_count = 0;  // Usage items since the last main item
 
     uint32_t report_size = 0;
     uint32_t report_count = 0;
     uint32_t usage_page = 0;
+    uint8_t report_id = 0;
+    // Push/Pop, as in parse_descriptor(): otherwise a Pop could bring back
+    // a Report Count or Size we never checked against the report's length
+    struct pushed_t {
+        uint32_t report_size, report_count, usage_page;
+        uint8_t report_id;
+    };
+    pushed_t stack[GLOBAL_STACK_SIZE];
+    int stack_depth = 0;
     uint32_t usage_minimum = 0;
     uint32_t usage_maximum = 0;
     bool have_usage_minimum = false;
@@ -411,7 +530,6 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
     bool any_report_id = false;
     bool main_item_before_report_id = false;
     bool any_input = false;
-    uint8_t report_id = 0;
     // input report ID -> bits so far, only for the IDs used (usually a few)
     std::vector<std::pair<uint8_t, uint32_t>> input_bits;
 
@@ -448,6 +566,18 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
                 if (!any_report_id) {
                     main_item_before_report_id = true;
                 }
+                if (!(value & 0x01)) {  // data, not constant: an upper bound on the parser's entries
+                    bool range = have_usage_minimum && have_usage_maximum;
+                    uint32_t usages = range ? (usage_maximum - usage_minimum + 1) : usage_count;
+                    if (value & 0x02) {  // variable
+                        usage_fields += std::min(report_count, usages);
+                    } else {  // array: a usage range is one entry
+                        usage_fields += range ? 1 : usage_count;
+                    }
+                    if (usage_fields > MAX_USAGE_FIELDS) {
+                        return false;
+                    }
+                }
                 if (item == HID_INPUT) {
                     any_input = true;
                     auto it = std::find_if(input_bits.begin(), input_bits.end(), [report_id](auto const& x) { return x.first == report_id; });
@@ -463,14 +593,33 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
                 }
                 have_usage_minimum = false;
                 have_usage_maximum = false;
+                usage_count = 0;
                 break;
             case HID_COLLECTION:
             case HID_END_COLLECTION:
                 have_usage_minimum = false;
                 have_usage_maximum = false;
+                usage_count = 0;
+                break;
+            case HID_USAGE:
+                usage_count++;
                 break;
             case HID_USAGE_PAGE:
-                usage_page = value;
+                usage_page = value & 0xFFFF;
+                break;
+            case HID_PUSH:
+                if (stack_depth < GLOBAL_STACK_SIZE) {
+                    stack[stack_depth++] = { report_size, report_count, usage_page, report_id };
+                }
+                break;
+            case HID_POP:
+                if (stack_depth > 0) {
+                    stack_depth--;
+                    report_size = stack[stack_depth].report_size;
+                    report_count = stack[stack_depth].report_count;
+                    usage_page = stack[stack_depth].usage_page;
+                    report_id = stack[stack_depth].report_id;
+                }
                 break;
             case HID_REPORT_SIZE:
                 if (value > MAX_REPORT_SIZE_BITS) {
