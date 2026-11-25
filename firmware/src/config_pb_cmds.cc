@@ -101,7 +101,7 @@ static Status from_storage(StorageResult r) {
 // DeviceInfo
 
 // Leave room for the fields after the usage lists.
-#define USAGE_LIST_RESERVE 128
+#define USAGE_LIST_RESERVE 384
 
 struct usage_list_arg_t {
     const std::vector<usage_rle_t>* list;
@@ -120,6 +120,20 @@ static bool encode_usage_ranges(pb_ostream_t* stream, const pb_field_t* field, v
         r.count = range.count;
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_UsageRange_fields, &r)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool encode_connected_devices(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    for (auto const& device : get_connected_devices()) {
+        hid_remapper_ConnectedDevice d = hid_remapper_ConnectedDevice_init_zero;
+        d.port = device.hub_port;
+        d.vendor_id = device.vid;
+        d.product_id = device.pid;
+        if (!pb_encode_tag_for_field(stream, field) ||
+            !pb_encode_submessage(stream, hid_remapper_ConnectedDevice_fields, &d)) {
             return false;
         }
     }
@@ -170,6 +184,7 @@ static bool encode_device_info(uint32_t* length) {
     info.our_usages.arg = &our_arg;
     info.their_usages.funcs.encode = encode_usage_ranges;
     info.their_usages.arg = &their_arg;
+    info.connected_devices.funcs.encode = encode_connected_devices;
 
     // usage_lists_truncated comes after the lists in field order, so it's
     // only known once they're written: encode, and if they got cut short,

@@ -202,6 +202,13 @@ struct tap_hold_sticky_usage_t {
     uint8_t* sticky_state;
 };
 
+struct connected_device_t {
+    uint8_t dev_addr;
+    uint8_t hub_port;  // 0 if not on a hub port
+    uint16_t vid;
+    uint16_t pid;
+};
+
 struct usage_rle_t {
     uint32_t usage;
     uint32_t count;

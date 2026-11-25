@@ -41,7 +41,7 @@ Everything else is a blob transfer. A blob id selects what's transferred: `0` = 
 All values are little-endian. Action commands have no response.
 
 - Status values: `0` UNKNOWN (so an all-zero response never reads as success), `1` OK, `2` BAD_BLOB_ID, `3` TOO_BIG, `4` BAD_OFFSET, `5` CRC_MISMATCH, `6` DECODE_ERROR (doesn't decode, or doesn't validate, e.g. an index out of range or an unsupported field), `7` INVALID, `8` READ_ONLY, `9` NOTHING_TO_PERSIST, `10` NOT_WRITABLE, `11` BAD_COMMAND (unknown command, or the report's CRC didn't match).
-- `DeviceInfo` is encoded into a 2 KB RAM buffer at `READ_BEGIN(1)`. If the usage lists don't fit, they're cut short and `usage_lists_truncated` is set.
+- `DeviceInfo` is encoded into a 2 KB RAM buffer at `READ_BEGIN(1)`. If the usage lists don't fit, they're cut short and `usage_lists_truncated` is set. It also lists the connected devices (port and VID:PID); the web config tool shows them at the top of the monitor tab and polls `DeviceInfo` every 2 s while that tab is open.
 - `HardwareConfig` (blob id 2) is only in builds that support it (`FEATURE_HARDWARE_CONFIG`); others answer BAD_BLOB_ID.
 - `WRITE_CHUNK` offsets must be sequential, which is what lets the firmware program flash as the data arrives (see below).
 

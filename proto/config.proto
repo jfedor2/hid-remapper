@@ -115,6 +115,15 @@ message DeviceInfo {
 
     // How many USB host ports HardwareConfig.usb_host_ports can have.
     uint32 max_usb_host_ports = 17;
+
+    repeated ConnectedDevice connected_devices = 18;
+}
+
+// A device connected to HID Remapper's host side.
+message ConnectedDevice {
+    uint32 port = 1;  // hub port (the number mappings use), 0 if none
+    uint32 vendor_id = 2;
+    uint32 product_id = 3;
 }
 
 // Pin overrides, so that a generic build can run on a board we don't have a

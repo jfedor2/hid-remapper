@@ -139,6 +139,7 @@ let config = {
     quirks: [],
 };
 let monitor_enabled = false;
+let connected_devices_timer = null;
 let monitor_min_val = {};
 let monitor_max_val = {};
 let unique_id_counter = 0;
@@ -478,6 +479,7 @@ async function get_usages_from_device() {
     device_info = await read_device_info();
     extra_usages['target'] = expand_usage_ranges(device_info.our_usages);
     extra_usages['source'] = expand_usage_ranges(device_info.their_usages);
+    show_connected_devices();
 }
 
 function set_config_ui_state() {
@@ -1532,10 +1534,54 @@ async function set_monitor_enabled(enabled) {
 
 async function monitor_tab_shown(event) {
     await set_monitor_enabled(true);
+    await refresh_connected_devices();
+    connected_devices_timer = setInterval(refresh_connected_devices, 2000);
 }
 
 async function monitor_tab_hide(event) {
+    clearInterval(connected_devices_timer);
+    connected_devices_timer = null;
     await set_monitor_enabled(false);
+}
+
+function show_connected_devices() {
+    const element = document.getElementById('connected_devices');
+    element.replaceChildren();
+    if ((device == null) || (device_info == null)) {
+        return;
+    }
+    if (device_info.connected_devices.length == 0) {
+        element.innerText = 'No devices connected.';
+        return;
+    }
+    element.append('Connected devices: ');
+    device_info.connected_devices.forEach((d, i) => {
+        if (i > 0) {
+            element.append(', ');
+        }
+        if (d.port != 0) {
+            const badge = document.createElement('span');
+            badge.className = 'badge bg-info rounded-pill me-1';
+            badge.innerText = d.port;
+            badge.title = 'Port ' + d.port;
+            element.append(badge);
+        }
+        element.append(d.vendor_id.toString(16).padStart(4, '0') + ':' + d.product_id.toString(16).padStart(4, '0'));
+    });
+}
+
+async function refresh_connected_devices() {
+    if ((device == null) || busy) {
+        return;
+    }
+    busy = true;
+    try {
+        device_info = await read_device_info();
+    } catch (e) {
+        // the next refresh will try again
+    }
+    busy = false;
+    show_connected_devices();
 }
 
 function add_quirk(quirk) {

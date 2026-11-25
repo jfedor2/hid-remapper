@@ -121,6 +121,7 @@ uint64_t frame_counter = 0;
 #define HUB_PORT_NONE 255
 #define NPORTS 15
 std::unordered_map<uint8_t, uint8_t> hub_ports;  // dev_addr -> hub_port
+std::unordered_map<uint8_t, std::pair<uint16_t, uint16_t>> device_vid_pid;  // dev_addr -> (vid, pid)
 uint16_t active_ports_mask = 0;
 
 uint8_t dpad_state = 0;
@@ -2249,6 +2250,7 @@ void set_monitor_enabled(bool enabled) {
 
 void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, uint8_t hub_port) {
     hub_ports[interface >> 8] = (hub_port != 0) ? hub_port : HUB_PORT_NONE;
+    device_vid_pid[interface >> 8] = { vid, pid };
     if (our_descriptor->device_connected != nullptr) {
         our_descriptor->device_connected(interface, vid, pid);
     }
@@ -2264,6 +2266,25 @@ void device_disconnected_callback(uint8_t dev_addr) {
         active_ports_mask &= ~(1 << hub_port);
     }
     hub_ports.erase(dev_addr);
+    device_vid_pid.erase(dev_addr);
+}
+
+std::vector<connected_device_t> get_connected_devices() {
+    std::vector<connected_device_t> devices;
+    for (auto const& [dev_addr, vid_pid] : device_vid_pid) {
+        auto search = hub_ports.find(dev_addr);
+        uint8_t hub_port = (search != hub_ports.end()) ? search->second : HUB_PORT_NONE;
+        devices.push_back((connected_device_t){
+            .dev_addr = dev_addr,
+            .hub_port = (uint8_t) ((hub_port == HUB_PORT_NONE) ? 0 : hub_port),
+            .vid = vid_pid.first,
+            .pid = vid_pid.second,
+        });
+    }
+    std::sort(devices.begin(), devices.end(), [](auto const& a, auto const& b) {
+        return (a.hub_port != b.hub_port) ? (a.hub_port < b.hub_port) : (a.dev_addr < b.dev_addr);
+    });
+    return devices;
 }
 
 uint16_t handle_get_report0(uint8_t report_id, uint8_t* buffer, uint16_t reqlen) {
