@@ -165,6 +165,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("download_json").addEventListener("click", download_json);
     document.getElementById("upload_json").addEventListener("click", upload_json);
     document.getElementById("flash_firmware").addEventListener("click", flash_firmware);
+    document.getElementById("restart_device").addEventListener("click", restart_device);
     document.getElementById("flash_b_side").addEventListener("click", flash_b_side);
     document.getElementById("pair_new_device").addEventListener("click", pair_new_device);
     document.getElementById("clear_bonds").addEventListener("click", clear_bonds);
@@ -789,6 +790,14 @@ function upload_json() {
     document.getElementById("file_input").click();
 }
 
+async function restart_device() {
+    if ((device == null) || busy) {
+        return;
+    }
+    display_error("HID Remapper is restarting. Click \"Open device\" again when it's back.");
+    await pb_command(pbdev.REBOOT);
+}
+
 async function flash_firmware() {
     display_error("HID Remapper should now be in firmware flashing mode. Copy UF2 file to the drive that appeared. If you don't want to flash new firmware at this time, just unplug and replug the device.");
     await pb_command(RESET_INTO_BOOTSEL);
@@ -1401,6 +1410,7 @@ function device_buttons_set_disabled_state(state) {
     document.getElementById("load_from_device").disabled = state;
     document.getElementById("save_to_device").disabled = state;
     document.getElementById("flash_firmware").disabled = state;
+    document.getElementById("restart_device").disabled = state;
     document.getElementById("flash_b_side").disabled = state;
     document.getElementById("pair_new_device").disabled = state;
     document.getElementById("clear_bonds").disabled = state;
