@@ -57,8 +57,7 @@ std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<int32_t*>>>
 std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<usage_def_t>>> rollover_usages;          // dev_addr+interface -> report_id -> usage_def vector
 
 std::vector<sticky_usage_t> sticky_usages;
-std::vector<tap_hold_sticky_usage_t> tap_sticky_usages;
-std::vector<tap_hold_sticky_usage_t> hold_sticky_usages;
+std::vector<sticky_layer_reset_t> sticky_layer_resets;
 std::vector<tap_hold_usage_t> tap_hold_usages;
 
 std::vector<usage_usage_def_t> our_array_range_usages;
@@ -97,9 +96,10 @@ uint8_t or_items = 0;
 #define MAX_INPUT_STATES 1024
 #define PREV_STATE_OFFSET MAX_INPUT_STATES
 
+// What expressions read for tap/hold/sticky states of inputs that don't have them.
+static int32_t no_derived_state = 0;
+
 int32_t input_state[MAX_INPUT_STATES * 2];
-tap_hold_state_t tap_hold_state[MAX_INPUT_STATES];
-uint8_t sticky_state[MAX_INPUT_STATES];                  // state per layer (mask)
 std::unordered_map<uint64_t, int32_t*> usage_state_ptr;  // usage -> input_state pointer
 uint32_t used_state_slots = 0;
 
@@ -369,14 +369,23 @@ static uint32_t passthrough_source(uint32_t our_usage) {
     return our_usage;
 }
 
+// States derived from an input, each in a state slot of its own.
+enum Derived : uint8_t {
+    INPUT = 0,
+    TAP = 1,
+    HOLD = 2,
+    STICKY = 3,
+    TAP_OR_HOLD = 4,  // for mappings with both flags
+};
+
 // Unmapped passthrough has its own state slots (separate from user mappings for the same
 // usage) so that inputs can be bound to them selectively, see passthrough_compatible().
-static inline uint64_t state_slot_key(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough) {
-    return (passthrough ? ((uint64_t) 1 << 41) : 0) | (raw ? ((uint64_t) 1 << 40) : 0) | ((uint64_t) hub_port << 32) | usage;
+static inline uint64_t state_slot_key(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough, Derived derived) {
+    return ((uint64_t) derived << 42) | (passthrough ? ((uint64_t) 1 << 41) : 0) | (raw ? ((uint64_t) 1 << 40) : 0) | ((uint64_t) hub_port << 32) | usage;
 }
 
-bool assign_state_slot(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough = false) {
-    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough);
+bool assign_state_slot(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough = false, Derived derived = INPUT) {
+    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
     if (usage_state_ptr.count(key) == 0) {
         if (used_state_slots >= MAX_INPUT_STATES) {
             printf("out of input_state slots!");
@@ -388,15 +397,15 @@ bool assign_state_slot(uint32_t usage, uint8_t hub_port, bool raw, bool passthro
     return true;
 }
 
-inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false, bool raw = false, bool passthrough = false) {
-    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough);
+inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT) {
+    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
     auto search = usage_state_ptr.find(key);
     if (search != usage_state_ptr.end()) {
         return search->second;
     }
 
     if (assign_if_absent) {
-        if (assign_state_slot(usage, hub_port, raw, passthrough)) {
+        if (assign_state_slot(usage, hub_port, raw, passthrough, derived)) {
             their_descriptor_updated = true;
             return usage_state_ptr[key];  // it's zero, but maybe someone wants to write to it
         }
@@ -405,22 +414,13 @@ inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool assign_if_a
     return NULL;
 }
 
-inline tap_hold_state_t* get_tap_hold_state_ptr(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false) {
-    int32_t* state_ptr = get_state_ptr(usage, hub_port, assign_if_absent);
-    if (state_ptr != NULL) {
-        return tap_hold_state + (state_ptr - input_state);
-    }
-
-    return NULL;
+inline int32_t* get_derived_state_ptr(Derived derived, uint32_t usage, uint8_t hub_port) {
+    return get_state_ptr(usage, hub_port, false, false, false, derived);
 }
 
-inline uint8_t* get_sticky_state_ptr(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false) {
-    int32_t* state_ptr = get_state_ptr(usage, hub_port, assign_if_absent);
-    if (state_ptr != NULL) {
-        return sticky_state + (state_ptr - input_state);
-    }
-
-    return NULL;
+// The input was pressed (or the tap/hold state became active) this frame.
+static inline bool pressed(const int32_t* state_ptr) {
+    return (*state_ptr != 0) && (*(state_ptr + PREV_STATE_OFFSET) == 0);
 }
 
 void set_mapping_from_config() {
@@ -428,9 +428,7 @@ void set_mapping_from_config() {
     // a map of vectors, but that takes two allocations per target and this function
     // runs into the heap limit on platforms with less RAM to spare.
     std::vector<std::pair<uint64_t, map_source_t>> sources_list;
-    std::unordered_map<uint64_t, uint8_t> sticky_usage_map;
-    std::unordered_map<uint64_t, uint8_t> tap_sticky_usage_map;
-    std::unordered_map<uint64_t, uint8_t> hold_sticky_usage_map;
+    std::unordered_map<uint64_t, uint8_t> sticky_usage_map;  // trigger (derived, hub_port, usage) -> layer mask
     std::unordered_set<uint64_t> tap_hold_usage_set;
     std::unordered_map<uint32_t, uint8_t> mapped_on_layers;  // usage -> layer mask
 
@@ -445,8 +443,7 @@ void set_mapping_from_config() {
     usage_state_ptr.clear();
     register_ptrs.clear();
     memset(input_state, 0, sizeof(input_state));
-    memset(tap_hold_state, 0, sizeof(tap_hold_state));
-    memset(sticky_state, 0, sizeof(sticky_state));
+    sticky_layer_resets.clear();
     active_ports_mask = 0;
     uint32_t gpio_in_mask_ = 0;
     uint32_t gpio_out_mask_ = 0;
@@ -486,19 +483,50 @@ void set_mapping_from_config() {
             gpio_in_mask_ |= 1 << pin;
         }
 
-        if (assign_state_slot(mapping.source_usage, source_port, false)) {
+        bool tap = (mapping.flags & MAPPING_FLAG_TAP) != 0;
+        bool hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
+        // Macros are triggered by a press; a sticky flag doesn't change that.
+        bool sticky = ((mapping.flags & MAPPING_FLAG_STICKY) != 0) &&
+                      ((mapping.target_usage & 0xFFFF0000) != MACRO_USAGE_PAGE);
+        Derived trigger = tap ? (hold ? TAP_OR_HOLD : TAP) : (hold ? HOLD : INPUT);
+
+        if (assign_state_slot(mapping.source_usage, source_port, false) &&
+            ((trigger == INPUT) ||
+                (assign_state_slot(mapping.source_usage, source_port, false, false, TAP) &&
+                    assign_state_slot(mapping.source_usage, source_port, false, false, HOLD) &&
+                    assign_state_slot(mapping.source_usage, source_port, false, false, TAP_OR_HOLD))) &&
+            (!sticky || assign_state_slot(mapping.source_usage, source_port, false, false, STICKY))) {
+            int32_t* trigger_state = get_derived_state_ptr(trigger, mapping.source_usage, source_port);
+            int32_t* sticky_state = sticky ? get_derived_state_ptr(STICKY, mapping.source_usage, source_port) : NULL;
+            bool value_x1000 = (trigger == INPUT) &&
+                               (((mapping.source_usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
+                                   ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE));
             sources_list.emplace_back(((uint64_t) target_port << 32) | mapping.target_usage, (map_source_t){
                 .usage = mapping.source_usage,
                 .scaling = mapping.scaling,
-                .sticky = (mapping.flags & MAPPING_FLAG_STICKY) != 0,
-                .tap = (mapping.flags & MAPPING_FLAG_TAP) != 0,
-                .hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0,
+                .sticky = sticky,
+                .tap = tap,
+                .hold = hold,
+                .value_x1000 = value_x1000,
                 .orig_source_port = orig_source_port,
                 .layer_mask = layer_mask,
-                .input_state = get_state_ptr(mapping.source_usage, source_port),
-                .tap_hold_state = get_tap_hold_state_ptr(mapping.source_usage, source_port),
-                .sticky_state = get_sticky_state_ptr(mapping.source_usage, source_port),
+                .input_state = sticky ? sticky_state : trigger_state,
             });
+
+            if (sticky) {
+                sticky_usage_map[((uint64_t) trigger << 40) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
+                if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
+                    sticky_layer_resets.push_back((sticky_layer_reset_t){
+                        .trigger_state = trigger_state,
+                        .sticky_state = sticky_state,
+                        .layer_mask = layer_mask,
+                        .layer = (uint8_t) (mapping.target_usage & 0xFFFF),
+                    });
+                }
+            }
+            if (trigger != INPUT) {
+                tap_hold_usage_set.insert(((uint64_t) source_port << 32) | mapping.source_usage);
+            }
 
             if ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE) {
                 register_ptrs.push_back((register_ptrs_t){
@@ -523,22 +551,6 @@ void set_mapping_from_config() {
             }
         }
         mapped_on_layers[mapping.source_usage] |= layer_mask;  // usage mapped on any hub_port is considered to be mapped
-        if ((mapping.flags & MAPPING_FLAG_STICKY) != 0) {
-            if (mapping.flags & MAPPING_FLAG_TAP) {
-                tap_sticky_usage_map[((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
-            }
-            if (mapping.flags & MAPPING_FLAG_HOLD) {
-                hold_sticky_usage_map[((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
-            }
-            if (((mapping.flags & MAPPING_FLAG_TAP) == 0) &&
-                ((mapping.flags & MAPPING_FLAG_HOLD) == 0)) {
-                sticky_usage_map[((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
-            }
-        }
-        if (((mapping.flags & MAPPING_FLAG_TAP) != 0) ||
-            ((mapping.flags & MAPPING_FLAG_HOLD) != 0)) {
-            tap_hold_usage_set.insert(((uint64_t) source_port << 32) | mapping.source_usage);
-        }
     }
 
     my_mutex_enter(MutexId::MACROS);
@@ -556,56 +568,28 @@ void set_mapping_from_config() {
 
     sticky_usages.clear();
     tap_hold_usages.clear();
-    tap_sticky_usages.clear();
-    hold_sticky_usages.clear();
 
-    for (auto const& [hub_port_usage, layer_mask] : sticky_usage_map) {
-        uint32_t usage = hub_port_usage & 0xFFFFFFFF;
-        uint8_t hub_port = hub_port_usage >> 32;
-        int32_t* state_ptr = get_state_ptr(usage, hub_port);
-        if (state_ptr != NULL) {
-            sticky_usages.push_back((sticky_usage_t){
-                .input_state = state_ptr,
-                .sticky_state = get_sticky_state_ptr(usage, hub_port),
-                .layer_mask = layer_mask,
-            });
-        }
-    }
-
-    for (auto const& [hub_port_usage, layer_mask] : tap_sticky_usage_map) {
-        uint32_t usage = hub_port_usage & 0xFFFFFFFF;
-        uint8_t hub_port = hub_port_usage >> 32;
-        if (get_state_ptr(usage, hub_port) != NULL) {
-            tap_sticky_usages.push_back((tap_hold_sticky_usage_t){
-                .layer_mask = layer_mask,
-                .tap_hold_state = get_tap_hold_state_ptr(usage, hub_port),
-                .sticky_state = get_sticky_state_ptr(usage, hub_port),
-            });
-        }
-    }
-
-    for (auto const& [hub_port_usage, layer_mask] : hold_sticky_usage_map) {
-        uint32_t usage = hub_port_usage & 0xFFFFFFFF;
-        uint8_t hub_port = hub_port_usage >> 32;
-        if (get_state_ptr(usage, hub_port) != NULL) {
-            hold_sticky_usages.push_back((tap_hold_sticky_usage_t){
-                .layer_mask = layer_mask,
-                .tap_hold_state = get_tap_hold_state_ptr(usage, hub_port),
-                .sticky_state = get_sticky_state_ptr(usage, hub_port),
-            });
-        }
+    for (auto const& [key, layer_mask] : sticky_usage_map) {
+        uint32_t usage = key & 0xFFFFFFFF;
+        uint8_t hub_port = (key >> 32) & 0xFF;
+        Derived trigger = (Derived) (key >> 40);
+        sticky_usages.push_back((sticky_usage_t){
+            .trigger_state = get_derived_state_ptr(trigger, usage, hub_port),
+            .sticky_state = get_derived_state_ptr(STICKY, usage, hub_port),
+            .layer_mask = layer_mask,
+        });
     }
 
     for (auto const hub_port_usage : tap_hold_usage_set) {
         uint32_t usage = hub_port_usage & 0xFFFFFFFF;
         uint8_t hub_port = hub_port_usage >> 32;
-        int32_t* state_ptr = get_state_ptr(usage, hub_port);
-        if (state_ptr != NULL) {
-            tap_hold_usages.push_back((tap_hold_usage_t){
-                .input_state = state_ptr,
-                .tap_hold_state = get_tap_hold_state_ptr(usage, hub_port),
-            });
-        }
+        tap_hold_usages.push_back((tap_hold_usage_t){
+            .input_state = get_state_ptr(usage, hub_port),
+            .tap_state = get_derived_state_ptr(TAP, usage, hub_port),
+            .hold_state = get_derived_state_ptr(HOLD, usage, hub_port),
+            .tap_or_hold_state = get_derived_state_ptr(TAP_OR_HOLD, usage, hub_port),
+            .pressed_at = 0,
+        });
     }
 
     if (unmapped_passthrough_layer_mask) {
@@ -670,8 +654,6 @@ void set_mapping_from_config() {
     mapped_on_layers.clear();
     tap_hold_usage_set.clear();
     sticky_usage_map.clear();
-    tap_sticky_usage_map.clear();
-    hold_sticky_usage_map.clear();
 
     // Group the sources by target. The order of sources within a target doesn't
     // matter (std::sort isn't stable, but it's deterministic).
@@ -956,28 +938,18 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 stack[++ptr] = layer_state_mask;
                 break;
             case Op::STICKY_STATE:
-                if (elem.sticky_state_ptr == NULL) {
-                    elem.sticky_state_ptr = get_sticky_state_ptr(stack[ptr], port_register, true);
-                }
-                if (elem.sticky_state_ptr != NULL) {
-                    stack[ptr] = *elem.sticky_state_ptr;
-                }
-                break;
             case Op::TAP_STATE:
-                if (elem.tap_hold_state_ptr == NULL) {
-                    elem.tap_hold_state_ptr = get_tap_hold_state_ptr(stack[ptr], port_register, true);
-                }
-                if (elem.tap_hold_state_ptr != NULL) {
-                    stack[ptr] = elem.tap_hold_state_ptr->tap * 1000;
-                }
-                break;
             case Op::HOLD_STATE:
-                if (elem.tap_hold_state_ptr == NULL) {
-                    elem.tap_hold_state_ptr = get_tap_hold_state_ptr(stack[ptr], port_register, true);
+                // These states only exist for inputs that have mappings with that flag.
+                if (elem.state_ptr == NULL) {
+                    elem.state_ptr = get_derived_state_ptr(
+                        (elem.op == Op::STICKY_STATE) ? STICKY : ((elem.op == Op::TAP_STATE) ? TAP : HOLD),
+                        stack[ptr], port_register);
+                    if (elem.state_ptr == NULL) {
+                        elem.state_ptr = &no_derived_state;
+                    }
                 }
-                if (elem.tap_hold_state_ptr != NULL) {
-                    stack[ptr] = elem.tap_hold_state_ptr->hold * 1000;
-                }
+                stack[ptr] = (elem.op == Op::STICKY_STATE) ? *elem.state_ptr : *elem.state_ptr * 1000;
                 break;
             case Op::BITWISE_OR:
                 stack[ptr - 1] = stack[ptr - 1] | stack[ptr];
@@ -1213,35 +1185,30 @@ void process_mapping(bool auto_repeat) {
     frame_counter++;
 
     for (auto& tap_hold : tap_hold_usages) {
-        if ((*tap_hold.input_state != 0) && (*(tap_hold.input_state + PREV_STATE_OFFSET) == 0)) {
+        int32_t current = *tap_hold.input_state;
+        int32_t previous = *(tap_hold.input_state + PREV_STATE_OFFSET);
+        if ((current != 0) && (previous == 0)) {
             tap_hold.pressed_at = now;
         }
-        tap_hold.tap_hold_state->tap =
-            (*tap_hold.input_state == 0) && (*(tap_hold.input_state + PREV_STATE_OFFSET) != 0) &&
-            (now - tap_hold.pressed_at < tap_hold_threshold);
-        tap_hold.tap_hold_state->prev_hold = tap_hold.tap_hold_state->hold;
-        tap_hold.tap_hold_state->hold =
-            (*tap_hold.input_state != 0) &&
-            (now - tap_hold.pressed_at >= tap_hold_threshold);
+        *tap_hold.tap_state = (current == 0) && (previous != 0) && (now - tap_hold.pressed_at < tap_hold_threshold);
+        *tap_hold.hold_state = (current != 0) && (now - tap_hold.pressed_at >= tap_hold_threshold);
+        *tap_hold.tap_or_hold_state = *tap_hold.tap_state || *tap_hold.hold_state;
     }
 
     for (auto const& sticky : sticky_usages) {
-        if ((layer_state_mask & sticky.layer_mask) &&
-            ((*(sticky.input_state + PREV_STATE_OFFSET) == 0) && (*sticky.input_state != 0))) {
+        if ((layer_state_mask & sticky.layer_mask) && pressed(sticky.trigger_state)) {
             *sticky.sticky_state ^= (layer_state_mask & sticky.layer_mask);
         }
     }
 
-    for (auto& tap_sticky : tap_sticky_usages) {
-        if ((layer_state_mask & tap_sticky.layer_mask) && tap_sticky.tap_hold_state->tap) {
-            *tap_sticky.sticky_state ^= (layer_state_mask & tap_sticky.layer_mask);
-        }
-    }
-
-    for (auto& hold_sticky : hold_sticky_usages) {
-        if ((layer_state_mask & hold_sticky.layer_mask) &&
-            hold_sticky.tap_hold_state->hold && !hold_sticky.tap_hold_state->prev_hold) {
-            *hold_sticky.sticky_state ^= (layer_state_mask & hold_sticky.layer_mask);
+    // A layer activated by a sticky mapping is deactivated when the user presses
+    // the button again (the mapping isn't on the layer it activates, so the toggle
+    // above doesn't see it).
+    for (auto const& reset : sticky_layer_resets) {
+        if (pressed(reset.trigger_state) &&
+            (*reset.sticky_state & reset.layer_mask) &&
+            (layer_state_mask & (1 << reset.layer))) {
+            *reset.sticky_state &= ~reset.layer_mask;
         }
     }
 
@@ -1249,29 +1216,11 @@ void process_mapping(bool auto_repeat) {
     for (auto const& rev_map : reverse_mapping_layers) {
         uint16_t i = rev_map.target & 0xFFFF;
         for (auto const& map_source : rev_map.sources) {
-            if (!map_source.sticky) {
-                if ((map_source.layer_mask & layer_state_mask) &&
-                    (map_source.hold
-                            ? map_source.tap_hold_state->hold
-                            : *map_source.input_state)) {
-                    new_layer_state_mask |= 1 << i;
-                }
-            } else {  // is sticky
-                // This part is responsible for deactivating a layer if it was activated
-                // by a sticky mapping and the user pressed the button again.
-                // There must be a better way of handling this.
-                if (((!map_source.tap && !map_source.hold && (*(map_source.input_state + PREV_STATE_OFFSET) == 0) && (*map_source.input_state != 0)) ||
-                        (map_source.tap && map_source.tap_hold_state->tap) ||
-                        (map_source.hold && map_source.tap_hold_state->hold && !map_source.tap_hold_state->prev_hold)) &&
-                    (*map_source.sticky_state & map_source.layer_mask) &&
-                    (layer_state_mask & (1 << i))) {
-                    *map_source.sticky_state &= ~map_source.layer_mask;
-                }
-
-                // Sticky mapping works even if it's not present on the currently active layers.
-                if (*map_source.sticky_state & map_source.layer_mask) {
-                    new_layer_state_mask |= 1 << i;
-                }
+            // Sticky mapping works even if it's not present on the currently active layers.
+            if (map_source.sticky
+                    ? (*map_source.input_state & map_source.layer_mask)
+                    : ((map_source.layer_mask & layer_state_mask) && *map_source.input_state)) {
+                new_layer_state_mask |= 1 << i;
             }
         }
     }
@@ -1305,10 +1254,7 @@ void process_mapping(bool auto_repeat) {
             continue;
         }
         for (auto const& map_source : rev_map.sources) {
-            if ((layer_state_mask & map_source.layer_mask) &&
-                ((!map_source.tap && !map_source.hold && (*(map_source.input_state + PREV_STATE_OFFSET) == 0) && (*map_source.input_state != 0)) ||
-                    (map_source.hold && map_source.tap_hold_state->hold && !map_source.tap_hold_state->prev_hold) ||
-                    (map_source.tap && map_source.tap_hold_state->tap))) {
+            if ((layer_state_mask & map_source.layer_mask) && pressed(map_source.input_state)) {
                 my_mutex_enter(MutexId::MACROS);
                 for (auto const& usages : macros[macro]) {
                     macro_queue.push((macro_entry_t){ duration_left : macro_entry_duration, items : usages });
@@ -1337,18 +1283,18 @@ void process_mapping(bool auto_repeat) {
                     continue;
                 }
                 int32_t value = 0;
-                if (auto_repeat || map_source.is_relative) {
+                // A tap only lasts one frame, so like relative inputs it counts every frame.
+                if (auto_repeat || map_source.is_relative || map_source.tap) {
                     if (map_source.sticky) {
-                        value = !!(*map_source.sticky_state & map_source.layer_mask) * map_source.scaling;
+                        value = !!(*map_source.input_state & map_source.layer_mask) * map_source.scaling;
                     } else {
                         if (layer_state_mask & map_source.layer_mask) {
-                            value = map_source.hold ? map_source.tap_hold_state->hold : *map_source.input_state;
+                            value = *map_source.input_state;
                             if (map_source.is_binary) {
                                 value = !!value;
                             }
                             value *= map_source.scaling;
-                            if (((map_source.usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
-                                ((map_source.usage & 0xFFFF0000) == REGISTER_USAGE_PAGE)) {
+                            if (map_source.value_x1000) {
                                 value /= 1000;
                             }
                         }
@@ -1370,35 +1316,28 @@ void process_mapping(bool auto_repeat) {
                     continue;
                 }
                 if (map_source.sticky) {
-                    if (*map_source.sticky_state & map_source.layer_mask) {
+                    if (*map_source.input_state & map_source.layer_mask) {
                         value += 1 * map_source.scaling / 1000 - rev_map.default_value;
                     }
                 } else {
                     if ((layer_state_mask & map_source.layer_mask)) {
-                        if ((map_source.tap && map_source.tap_hold_state->tap) ||
-                            (map_source.hold && map_source.tap_hold_state->hold)) {
-                            value += 1 * map_source.scaling / 1000 - rev_map.default_value;
-                        }
-                        if (!map_source.tap && !map_source.hold) {
-                            if (map_source.is_relative && !register_target) {
-                                if (*map_source.input_state * map_source.scaling > 0) {
-                                    value += 1;
+                        if (map_source.is_relative && !register_target) {
+                            if (*map_source.input_state * map_source.scaling > 0) {
+                                value += 1;
+                            }
+                        } else {
+                            if ((*map_source.input_state != 0) || (rev_map.default_value != 0)) {
+                                int32_t candidate = *map_source.input_state;
+                                if (map_source.is_binary) {
+                                    candidate = !!candidate;
                                 }
-                            } else {
-                                if ((*map_source.input_state != 0) || (rev_map.default_value != 0)) {
-                                    int32_t candidate = *map_source.input_state;
-                                    if (map_source.is_binary) {
-                                        candidate = !!candidate;
+                                if ((candidate != 0) || !map_source.is_binary) {
+                                    candidate = (int64_t) candidate * map_source.scaling / 1000;
+                                    if (map_source.value_x1000) {
+                                        candidate /= 1000;
                                     }
-                                    if ((candidate != 0) || !map_source.is_binary) {
-                                        candidate = (int64_t) candidate * map_source.scaling / 1000;
-                                        if (((map_source.usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
-                                            ((map_source.usage & 0xFFFF0000) == REGISTER_USAGE_PAGE)) {
-                                            candidate /= 1000;
-                                        }
-                                        if (candidate != rev_map.default_value) {
-                                            value += candidate - rev_map.default_value;
-                                        }
+                                    if (candidate != rev_map.default_value) {
+                                        value += candidate - rev_map.default_value;
                                     }
                                 }
                             }
@@ -2145,6 +2084,12 @@ void update_their_descriptor_derivates() {
 
     for (auto& rev_map : reverse_mapping) {
         for (auto& map_source : rev_map.sources) {
+            if (map_source.sticky || map_source.tap || map_source.hold) {
+                // the states these read are on/off
+                map_source.is_relative = false;
+                map_source.is_binary = true;
+                continue;
+            }
             map_source.is_relative = relative_usage_set.count(map_source.input_state) > 0;
             map_source.is_binary = ((binary_usage_set.count(map_source.input_state) > 0) &&
                                        (map_source.usage != H_SCROLL_USAGE) &&

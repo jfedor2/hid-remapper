@@ -133,20 +133,10 @@ enum class Op : int8_t {
     DEADZONE2 = 54,
 };
 
-struct tap_hold_state_t {
-    bool tap : 1;
-    bool hold : 1;
-    bool prev_hold : 1;
-};
-
 struct expr_elem_t {
     Op op;
     uint32_t val = 0;
-    union {
-        int32_t* state_ptr = NULL;
-        uint8_t* sticky_state_ptr;
-        tap_hold_state_t* tap_hold_state_ptr;
-    };
+    int32_t* state_ptr = NULL;
 };
 
 struct map_source_t {
@@ -157,11 +147,12 @@ struct map_source_t {
     bool hold = false;
     bool is_relative = false;
     bool is_binary = false;
+    bool value_x1000 = false;  // expressions and registers hold values * 1000
     uint8_t orig_source_port = 0;
     uint8_t layer_mask = 1;
+    // What the mapping reads: the input itself, its tap or hold state,
+    // or for sticky mappings the sticky state (one bit per layer).
     int32_t* input_state;
-    tap_hold_state_t* tap_hold_state;
-    uint8_t* sticky_state;
     int32_t accumulated_scroll;
     uint64_t last_scroll_timestamp;  // XXX we can make this 32 or less bits
 };
@@ -184,22 +175,31 @@ struct reverse_mapping_t {
     std::vector<map_source_t> sources;
 };
 
+// Tap and hold states are input states of their own, computed from the
+// input at the start of each frame (tap is 1 for one frame when the input
+// is released within the threshold, hold is 1 while it's held past it).
 struct tap_hold_usage_t {
     int32_t* input_state;
-    tap_hold_state_t* tap_hold_state;
+    int32_t* tap_state;
+    int32_t* hold_state;
+    int32_t* tap_or_hold_state;
     uint64_t pressed_at;
 };
 
+// Toggles the sticky state's bits for the active layers when the trigger
+// (the input, or its tap or hold state) is pressed.
 struct sticky_usage_t {
-    int32_t* input_state;
-    uint8_t* sticky_state;
+    int32_t* trigger_state;
+    int32_t* sticky_state;
     uint8_t layer_mask;
 };
 
-struct tap_hold_sticky_usage_t {
+// Turns a sticky layer back off when its trigger is pressed while that layer is active.
+struct sticky_layer_reset_t {
+    int32_t* trigger_state;
+    int32_t* sticky_state;
     uint8_t layer_mask;
-    tap_hold_state_t* tap_hold_state;
-    uint8_t* sticky_state;
+    uint8_t layer;
 };
 
 struct connected_device_t {
