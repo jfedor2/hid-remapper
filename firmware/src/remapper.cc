@@ -108,7 +108,7 @@ std::vector<int32_t*> free_state_slots;  // returned by devices that were unplug
 
 // Everything that's read as an input, by state_slot_key(). See input_list_t.
 std::unordered_map<uint64_t, input_list_t> input_lists;
-std::vector<input_ref_t> input_refs;
+std::vector<int32_t*> input_refs;
 
 // What expressions read for tap/hold/sticky states of inputs that don't have them (an empty list).
 static const input_list_t no_derived_input;
@@ -420,6 +420,11 @@ static void free_state_slot(int32_t* slot) {
     free_state_slots.push_back(slot);
 }
 
+// What device inputs are at rest, unless the device says otherwise (see input_neutral()).
+static int32_t default_neutral(uint32_t usage) {
+    return ((usage == 0x00010030) || (usage == 0x00010031) || (usage == 0x00010032) || (usage == 0x00010035)) ? 128 : 0;
+}
+
 // Inputs that don't come from devices have a single state of our own:
 // a list with one item that's there from the start.
 static bool is_own_input(uint32_t usage, Derived derived) {
@@ -451,7 +456,9 @@ static input_list_t* assign_input_list(uint32_t usage, uint8_t hub_port, bool ra
         // Lists hold offsets, so input_refs can grow here; the next rebuild keeps this item.
         list.offset = input_refs.size();
         list.count = 1;
-        input_refs.push_back({ .state = state, .neutral = 0 });
+        input_refs.push_back(state);
+    } else {
+        list.neutral = default_neutral(usage);
     }
     return &input_lists.emplace(key, list).first->second;
 }
@@ -497,30 +504,27 @@ inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool raw = false
         return NULL;
     }
     const input_list_t* list = get_input_list(usage, hub_port, false, raw, false, derived);
-    return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset].state : NULL;
+    return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset] : NULL;
 }
 
 // The input's value: with several devices that have it, the sum of their
-// deviations from neutral (for buttons, how many have it pressed).
+// deviations from neutral (for buttons, how many have it pressed); with none, neutral.
 // prev = PREV_STATE_OFFSET gives the value from the previous frame.
 static inline int32_t input_value(const input_list_t* list, uint32_t prev = 0) {
-    if (list->count == 0) {
-        return 0;
-    }
-    const input_ref_t* ref = input_refs.data() + list->offset;
+    int32_t* const* state = input_refs.data() + list->offset;
     if (list->count == 1) {
-        return ref->state[prev];
+        return state[0][prev];
     }
-    int32_t value = ref->neutral;
+    int32_t value = list->neutral;
     for (uint16_t i = 0; i < list->count; i++) {
-        value += ref[i].state[prev] - ref[i].neutral;
+        value += state[i][prev] - list->neutral;
     }
     return value;
 }
 
 // For 32-bit float inputs, which can't be added up: the first device's value.
 static inline float input_float(const input_list_t* list, uint32_t prev = 0) {
-    int32_t bits = (list->count > 0) ? input_refs[list->offset].state[prev] : 0;
+    int32_t bits = (list->count > 0) ? input_refs[list->offset][prev] : 0;
     float value;
     memcpy(&value, &bits, sizeof(value));
     return value;
@@ -531,9 +535,15 @@ static inline bool has_input(const input_list_t* list) {
     return list->count > 0;
 }
 
+// What mappings, layers, macros and tap/hold/sticky see: inputs nothing feeds don't
+// take part, so they're 0 rather than neutral (expressions do get neutral).
+static inline int32_t mapping_value(const input_list_t* list, uint32_t prev = 0) {
+    return has_input(list) ? input_value(list, prev) : 0;
+}
+
 // The input was pressed (or the tap/hold state became active) this frame.
 static inline bool pressed(const input_list_t* list) {
-    return (input_value(list) != 0) && (input_value(list, PREV_STATE_OFFSET) == 0);
+    return (mapping_value(list) != 0) && (mapping_value(list, PREV_STATE_OFFSET) == 0);
 }
 
 void set_mapping_from_config() {
@@ -1292,8 +1302,8 @@ void process_mapping(bool auto_repeat) {
     frame_counter++;
 
     for (auto& tap_hold : tap_hold_usages) {
-        int32_t current = input_value(tap_hold.input);
-        int32_t previous = input_value(tap_hold.input, PREV_STATE_OFFSET);
+        int32_t current = mapping_value(tap_hold.input);
+        int32_t previous = mapping_value(tap_hold.input, PREV_STATE_OFFSET);
         if ((current != 0) && (previous == 0)) {
             tap_hold.pressed_at = now;
         }
@@ -1325,8 +1335,8 @@ void process_mapping(bool auto_repeat) {
         for (auto const& map_source : rev_map.sources) {
             // Sticky mapping works even if it's not present on the currently active layers.
             if (map_source.sticky
-                    ? (input_value(map_source.input) & map_source.layer_mask)
-                    : ((map_source.layer_mask & layer_state_mask) && input_value(map_source.input))) {
+                    ? (mapping_value(map_source.input) & map_source.layer_mask)
+                    : ((map_source.layer_mask & layer_state_mask) && mapping_value(map_source.input))) {
                 new_layer_state_mask |= 1 << i;
             }
         }
@@ -1385,8 +1395,9 @@ void process_mapping(bool auto_repeat) {
         bool register_target = (target & 0xFFFF0000) == REGISTER_USAGE_PAGE;
         if (rev_map.is_relative) {
             for (auto& map_source : rev_map.sources) {
-                if ((map_source.orig_source_port != 0) &&
-                    !(active_ports_mask & (1 << map_source.orig_source_port))) {
+                if (((map_source.orig_source_port != 0) &&
+                        !(active_ports_mask & (1 << map_source.orig_source_port))) ||
+                    !has_input(map_source.input)) {
                     continue;
                 }
                 int32_t value = 0;
@@ -2018,19 +2029,14 @@ static bool passthrough_compatible(uint32_t usage, TlcClass their_class) {
            (their_class == our_class);
 }
 
-// What a device interface's state for an input is at rest, when it's added up
-// with other devices' (see input_value()).
+// What a device interface's state for an input is at rest: 128 for the stick axes
+// (X, Y, Z, Rz) when they're 0-255, which they are unless they're raw values we'd scale.
 static int32_t input_neutral(uint32_t usage, const usage_def_t& usage_def, bool raw) {
-    if (usage_def.is_relative || (usage_def.size == 1) || usage_def.is_array) {
+    if (usage_def.is_relative || (usage_def.size == 1) || usage_def.is_array ||
+        (raw && usage_def.should_be_scaled)) {
         return 0;
     }
-    if (raw && usage_def.should_be_scaled) {
-        return ((int64_t) usage_def.logical_minimum + usage_def.logical_maximum) / 2;
-    }
-    if (our_descriptor->default_value != nullptr) {
-        return our_descriptor->default_value(usage);
-    }
-    return 128;
+    return default_neutral(usage);
 }
 
 
@@ -2041,7 +2047,8 @@ void update_their_descriptor_derivates() {
     std::set<uint64_t> their_usage_ranges_set;
     struct pending_ref_t {
         input_list_t* list;
-        input_ref_t ref;
+        int32_t* state;
+        int32_t neutral;  // the device's, see input_neutral()
         bool relative;
         bool binary;
     };
@@ -2136,7 +2143,7 @@ void update_their_descriptor_derivates() {
                         }
                         for (size_t i = 0; i < n; i++) {
                             if (lists[i] != NULL) {
-                                refs.push_back({ lists[i], { .state = state, .neutral = neutral }, usage_def.is_relative, binary });
+                                refs.push_back({ lists[i], state, neutral, usage_def.is_relative, binary });
                             }
                         }
                     };
@@ -2179,7 +2186,7 @@ void update_their_descriptor_derivates() {
                                 array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = state });
                                 any_used = true;
                             }
-                            refs.push_back({ list, { .state = state, .neutral = 0 }, false, true });
+                            refs.push_back({ list, state, 0, false, true });
                         }
                         if (actual_usage == ROLLOVER_USAGE) {
                             rollover_usages[interface][report_id].push_back((usage_def_t){
@@ -2220,7 +2227,7 @@ void update_their_descriptor_derivates() {
             int32_t* state = get_state(midi_interface(dev_addr), usage, raw, 0);
             if (state != NULL) {
                 midi_states[interface_state_key(midi_interface(dev_addr), usage, raw)] = state;
-                refs.push_back({ &list, { .state = state, .neutral = 0 }, false, false });
+                refs.push_back({ &list, state, 0, false, false });
             }
         }
     }
@@ -2232,30 +2239,33 @@ void update_their_descriptor_derivates() {
     // Our own inputs keep their single state.
     for (auto& [key, list] : input_lists) {
         if (is_own_input(key) && (list.count == 1)) {
-            refs.push_back({ &list, input_refs[list.offset], false, false });
+            refs.push_back({ &list, input_refs[list.offset], 0, false, false });
         }
     }
 
     auto ref_less = [](const pending_ref_t& a, const pending_ref_t& b) {
-        return (a.list != b.list) ? (a.list < b.list) : (a.ref.state < b.ref.state);
+        return (a.list != b.list) ? (a.list < b.list) : (a.state < b.state);
     };
     std::sort(refs.begin(), refs.end(), ref_less);
     refs.erase(std::unique(refs.begin(), refs.end(), [](const pending_ref_t& a, const pending_ref_t& b) {
-        return (a.list == b.list) && (a.ref.state == b.ref.state);
+        return (a.list == b.list) && (a.state == b.state);
     }),
         refs.end());
 
     for (auto& [key, list] : input_lists) {
         list.offset = 0;
         list.count = 0;
+        list.neutral = is_own_input(key) ? 0 : default_neutral(key & 0xFFFFFFFF);
     }
-    std::vector<input_ref_t> new_refs;
+    std::vector<int32_t*> new_refs;
     new_refs.reserve(refs.size());
     for (auto const& pending : refs) {
         if (pending.list->count == 0) {
             pending.list->offset = new_refs.size();
+            // Devices whose inputs we add up should agree on this; if they don't, the first one wins.
+            pending.list->neutral = pending.neutral;
         }
-        new_refs.push_back(pending.ref);
+        new_refs.push_back(pending.state);
         pending.list->count++;
     }
     input_refs.swap(new_refs);
