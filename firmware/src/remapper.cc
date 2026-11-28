@@ -113,8 +113,11 @@ std::vector<input_ref_t> input_refs;
 // What expressions read for tap/hold/sticky states of inputs that don't have them (an empty list).
 static const input_list_t no_derived_input;
 
-// MIDI devices' states, by midi_state_key(). We only learn about a MIDI input when a message
-// with it arrives, so they're made then (if something reads that input), not when the device is plugged in.
+// MIDI devices that are plugged in (dev_addr; their hub ports are in hub_ports), and their
+// states, by interface_state_key(midi_interface(dev_addr), usage, raw). We don't know up front
+// which inputs a MIDI device has, so it gets a state for every MIDI input that something reads
+// from its port (or from any port).
+std::vector<uint8_t> midi_devices;
 std::unordered_map<uint64_t, int32_t*> midi_states;
 
 std::unordered_map<uint32_t, int32_t> accumulated;  // usage -> relative movement, * 1000
@@ -451,6 +454,16 @@ static input_list_t* assign_input_list(uint32_t usage, uint8_t hub_port, bool ra
         input_refs.push_back({ .state = state, .neutral = 0 });
     }
     return &input_lists.emplace(key, list).first->second;
+}
+
+static inline uint64_t interface_state_key(uint16_t interface, uint32_t usage, bool raw) {
+    return ((uint64_t) interface << 33) | (raw ? ((uint64_t) 1 << 32) : 0) | usage;
+}
+
+// What a MIDI device's states are keyed by, like a HID interface's (dev_addr << 8 | instance),
+// with an instance number HID interfaces don't get.
+static inline uint16_t midi_interface(uint8_t dev_addr) {
+    return ((uint16_t) dev_addr << 8) | 0xFF;
 }
 
 static input_list_t* find_input_list(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough) {
@@ -1879,37 +1892,16 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     my_mutex_exit(MutexId::THEIR_USAGES);
 }
 
-static inline uint64_t midi_state_key(uint8_t hub_port, uint32_t usage, bool raw) {
-    return ((uint64_t) hub_port << 33) | (raw ? ((uint64_t) 1 << 32) : 0) | usage;
-}
-
-// A MIDI device (we tell them apart by hub port) has a state for an input once a message
-// with it has arrived and something reads it. The first time, the lists that read it
-// get the new state at the next update_their_descriptor_derivates().
-static void set_midi_input_state(uint32_t usage, bool raw, int32_t value, uint8_t hub_port) {
-    uint64_t key = midi_state_key(hub_port, usage, raw);
-    auto search = midi_states.find(key);
+static void set_midi_input_state(uint8_t dev_addr, uint32_t usage, bool raw, int32_t value) {
+    auto search = midi_states.find(interface_state_key(midi_interface(dev_addr), usage, raw));
     if (search != midi_states.end()) {
         *(search->second) = value;
-        return;
     }
-    if ((find_input_list(usage, 0, raw, false) == NULL) &&
-        ((hub_port == HUB_PORT_NONE) || (find_input_list(usage, hub_port, raw, false) == NULL))) {
-        return;
-    }
-    int32_t* state = alloc_state_slot();
-    if (state == NULL) {
-        return;
-    }
-    *state = value;
-    midi_states[key] = state;
-    their_descriptor_updated = true;
 }
 
-void handle_received_midi(uint8_t hub_port, uint8_t* midi_msg) {
-    if (hub_port == 0) {
-        hub_port = HUB_PORT_NONE;
-    }
+void handle_received_midi(uint8_t dev_addr, uint8_t* midi_msg) {
+    auto search = hub_ports.find(dev_addr);
+    uint8_t hub_port = (search != hub_ports.end()) ? search->second : HUB_PORT_NONE;
     if (hub_port != HUB_PORT_NONE) {
         active_ports_mask |= 1 << hub_port;
     }
@@ -1945,8 +1937,8 @@ void handle_received_midi(uint8_t hub_port, uint8_t* midi_msg) {
             break;
     }
     if (usage != 0) {
-        set_midi_input_state(usage, false, scaled_val, hub_port);
-        set_midi_input_state(usage, true, raw_val, hub_port);
+        set_midi_input_state(dev_addr, usage, false, scaled_val);
+        set_midi_input_state(dev_addr, usage, true, raw_val);
         if (monitor_enabled) {
             monitor_usage(usage, raw_val, hub_port);
         }
@@ -2041,9 +2033,6 @@ static int32_t input_neutral(uint32_t usage, const usage_def_t& usage_def, bool 
     return 128;
 }
 
-static inline uint64_t interface_state_key(uint16_t interface, uint32_t usage, bool raw) {
-    return ((uint64_t) interface << 33) | (raw ? ((uint64_t) 1 << 32) : 0) | usage;
-}
 
 // Gives each device interface a state for every input of theirs that something reads
 // and adds it to the lists of everything that reads it. Called when devices are
@@ -2079,6 +2068,9 @@ void update_their_descriptor_derivates() {
                 old_states[interface_state_key(interface, range_state.usage, false)] = range_state.state;
             }
         }
+    }
+    for (auto const& [key, state] : midi_states) {
+        old_states[key] = state;
     }
 
     auto get_state = [&](uint16_t interface, uint32_t usage, bool raw, int32_t neutral) -> int32_t* {
@@ -2210,6 +2202,29 @@ void update_their_descriptor_derivates() {
         }
     }
 
+    // MIDI devices: a state for every MIDI input that something reads from the device's port or any port.
+    midi_states.clear();
+    for (auto& [key, list] : input_lists) {
+        uint32_t usage = key & 0xFFFFFFFF;
+        if (((usage & 0xFFFF0000) != MIDI_USAGE_PAGE) || ((key >> 41) != 0)) {  // derived states and passthrough aren't for MIDI inputs
+            continue;
+        }
+        bool raw = (key >> 40) & 1;
+        uint8_t list_port = (key >> 32) & 0xFF;
+        for (uint8_t dev_addr : midi_devices) {
+            auto search = hub_ports.find(dev_addr);
+            uint8_t hub_port = (search != hub_ports.end()) ? search->second : HUB_PORT_NONE;
+            if ((list_port != 0) && (list_port != hub_port)) {
+                continue;
+            }
+            int32_t* state = get_state(midi_interface(dev_addr), usage, raw, 0);
+            if (state != NULL) {
+                midi_states[interface_state_key(midi_interface(dev_addr), usage, raw)] = state;
+                refs.push_back({ &list, { .state = state, .neutral = 0 }, false, false });
+            }
+        }
+    }
+
     for (auto const& [key, state] : old_states) {
         free_state_slot(state);
     }
@@ -2221,34 +2236,6 @@ void update_their_descriptor_derivates() {
         }
     }
 
-    // MIDI devices' states (we only have the ones whose inputs have arrived, see set_midi_input_state()).
-    for (auto const& [key, state] : midi_states) {
-        uint32_t usage = key & 0xFFFFFFFF;
-        bool raw = (key >> 32) & 1;
-        uint8_t hub_port = (key >> 33) & 0xFF;
-        input_list_t* lists[] = {
-            find_input_list(usage, 0, raw, false),
-            (hub_port != HUB_PORT_NONE) ? find_input_list(usage, hub_port, raw, false) : NULL,
-        };
-        for (input_list_t* list : lists) {
-            if (list != NULL) {
-                refs.push_back({ list, { .state = state, .neutral = 0 }, false, false });
-            }
-        }
-    }
-
-    for (auto& [interface, report_id_states_map] : array_range_usages) {
-        for (auto& [report_id, range_states] : report_id_states_map) {
-            std::sort(range_states.begin(), range_states.end(),
-                [](const range_state_t& a, const range_state_t& b) { return a.usage < b.usage; });
-            range_states.erase(std::unique(range_states.begin(), range_states.end(),
-                                   [](const range_state_t& a, const range_state_t& b) { return a.usage == b.usage; }),
-                range_states.end());
-        }
-    }
-
-    // An interface can have the same input more than once (in different reports,
-    // or as an array and not), it still only has one state for it.
     auto ref_less = [](const pending_ref_t& a, const pending_ref_t& b) {
         return (a.list != b.list) ? (a.list < b.list) : (a.ref.state < b.ref.state);
     };
@@ -2455,6 +2442,32 @@ void device_disconnected_callback(uint8_t dev_addr) {
     }
     hub_ports.erase(dev_addr);
     device_vid_pid.erase(dev_addr);
+}
+
+void midi_device_connected(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint8_t hub_port) {
+    hub_ports[dev_addr] = (hub_port != 0) ? hub_port : HUB_PORT_NONE;
+    device_vid_pid[dev_addr] = { vid, pid };
+    if (std::find(midi_devices.begin(), midi_devices.end(), dev_addr) == midi_devices.end()) {
+        midi_devices.push_back(dev_addr);
+    }
+    their_descriptor_updated = true;
+}
+
+void midi_device_disconnected(uint8_t dev_addr) {
+    auto it = std::find(midi_devices.begin(), midi_devices.end(), dev_addr);
+    if (it == midi_devices.end()) {
+        return;
+    }
+    midi_devices.erase(it);
+    auto search = hub_ports.find(dev_addr);
+    if (search != hub_ports.end()) {
+        if (search->second != HUB_PORT_NONE) {
+            active_ports_mask &= ~(1 << search->second);
+        }
+        hub_ports.erase(search);
+    }
+    device_vid_pid.erase(dev_addr);
+    their_descriptor_updated = true;
 }
 
 std::vector<connected_device_t> get_connected_devices() {

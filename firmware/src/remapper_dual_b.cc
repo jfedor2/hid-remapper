@@ -165,16 +165,38 @@ void set_report_complete_cb(uint8_t dev_addr, uint8_t interface, uint8_t report_
     serial_write((uint8_t*) msg, sizeof(set_feature_complete_t));
 }
 
+void tuh_midi_mount_cb(uint8_t idx, const tuh_midi_mount_cb_t* mount_cb_data) {
+    printf("tuh_midi_mount_cb\n");
+    uint16_t vid;
+    uint16_t pid;
+    tuh_vid_pid_get(mount_cb_data->daddr, &vid, &pid);
+    midi_connected_t msg;
+    msg.vid = vid;
+    msg.pid = pid;
+    msg.dev_addr = mount_cb_data->daddr;
+    msg.hub_port = get_hub_port(mount_cb_data->daddr);
+    serial_write((uint8_t*) &msg, sizeof(msg));
+}
+
+void tuh_midi_umount_cb(uint8_t idx) {
+    printf("tuh_midi_umount_cb\n");
+    tuh_itf_info_t itf_info;
+    if (tuh_midi_itf_get_info(idx, &itf_info)) {
+        midi_disconnected_t msg;
+        msg.dev_addr = itf_info.daddr;
+        serial_write((uint8_t*) &msg, sizeof(msg));
+    }
+}
+
 void tuh_midi_rx_cb(uint8_t idx, uint32_t xferred_bytes) {
     activity_led_on();
 
     tuh_itf_info_t itf_info;
     tuh_midi_itf_get_info(idx, &itf_info);
-    uint8_t hub_port = get_hub_port(itf_info.daddr);
 
     midi_received_t* msg = (midi_received_t*) buffer;
     msg->command = DualCommand::MIDI_RECEIVED;
-    msg->hub_port = hub_port;
+    msg->dev_addr = itf_info.daddr;
     while (tuh_midi_packet_read(idx, msg->msg)) {
         serial_write_nonblocking((uint8_t*) msg, sizeof(midi_received_t));
     }

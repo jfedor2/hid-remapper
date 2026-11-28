@@ -67,8 +67,18 @@ bool serial_callback(const uint8_t* data, uint16_t len) {
         }
         case DualCommand::MIDI_RECEIVED: {
             midi_received_t* msg = (midi_received_t*) data;
-            handle_received_midi(msg->hub_port, msg->msg);
+            handle_received_midi(msg->dev_addr, msg->msg);
             ret = true;
+            break;
+        }
+        case DualCommand::MIDI_CONNECTED: {
+            midi_connected_t* msg = (midi_connected_t*) data;
+            midi_device_connected(msg->dev_addr, msg->vid, msg->pid, msg->hub_port);
+            break;
+        }
+        case DualCommand::MIDI_DISCONNECTED: {
+            midi_disconnected_t* msg = (midi_disconnected_t*) data;
+            midi_device_disconnected(msg->dev_addr);
             break;
         }
         default:

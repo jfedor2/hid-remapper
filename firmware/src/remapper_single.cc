@@ -162,14 +162,30 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
     tuh_hid_receive_report(dev_addr, instance);
 }
 
+void tuh_midi_mount_cb(uint8_t idx, const tuh_midi_mount_cb_t* mount_cb_data) {
+    printf("tuh_midi_mount_cb\n");
+    uint8_t dev_addr = mount_cb_data->daddr;
+    uint16_t vid;
+    uint16_t pid;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    midi_device_connected(dev_addr, vid, pid, get_hub_port(dev_addr));
+}
+
+void tuh_midi_umount_cb(uint8_t idx) {
+    printf("tuh_midi_umount_cb\n");
+    tuh_itf_info_t itf_info;
+    if (tuh_midi_itf_get_info(idx, &itf_info)) {
+        midi_device_disconnected(itf_info.daddr);
+    }
+}
+
 void tuh_midi_rx_cb(uint8_t idx, uint32_t xferred_bytes) {
     tuh_itf_info_t itf_info;
     tuh_midi_itf_get_info(idx, &itf_info);
-    uint8_t hub_port = get_hub_port(itf_info.daddr);
 
     uint8_t buf[4];
     while (tuh_midi_packet_read(idx, buf)) {
-        handle_received_midi(hub_port, buf);
+        handle_received_midi(itf_info.daddr, buf);
     }
     reports_received = true;
 }

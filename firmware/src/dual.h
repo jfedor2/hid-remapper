@@ -17,6 +17,8 @@ enum class DualCommand : uint8_t {
     GET_FEATURE_RESPONSE = 11,
     SET_FEATURE_COMPLETE = 12,
     MIDI_RECEIVED = 13,
+    MIDI_CONNECTED = 14,
+    MIDI_DISCONNECTED = 15,
 };
 
 struct __attribute__((packed)) device_connected_t {
@@ -101,8 +103,21 @@ struct __attribute__((packed)) set_feature_complete_t {
 
 struct __attribute__((packed)) midi_received_t {
     DualCommand command = DualCommand::MIDI_RECEIVED;
-    uint8_t hub_port;
+    uint8_t dev_addr;
     uint8_t msg[4];
+};
+
+struct __attribute__((packed)) midi_connected_t {
+    DualCommand command = DualCommand::MIDI_CONNECTED;
+    uint16_t vid;
+    uint16_t pid;
+    uint8_t dev_addr;
+    uint8_t hub_port;
+};
+
+struct __attribute__((packed)) midi_disconnected_t {
+    DualCommand command = DualCommand::MIDI_DISCONNECTED;
+    uint8_t dev_addr;
 };
 
 #endif
