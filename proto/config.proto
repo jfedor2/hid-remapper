@@ -67,10 +67,17 @@ message Mapping {
     uint32 target_port = 9;
 
     // Top-level collection (page << 16 | id) the source input must come from,
-    // e.g. 0x00010002 (Mouse) or 0x00010005 (Game Pad). Absent = any, which
-    // is what mappings did before this field existed.
-    // Gated by Feature.SOURCE_COLLECTION.
+    // e.g. 0x00010002 (Mouse) or 0x00010005 (Game Pad). Absent = any.
+    // HID Remapper's own inputs (expressions, registers, GPIO pins, ADC
+    // inputs, MIDI, the D-pad directions it makes from devices' hat switches)
+    // are in 0xFFF00001; for those, absent means the same.
+    // Gated by Feature.COLLECTIONS.
     optional fixed32 source_collection = 10;
+    // Top-level collection of the target usage: one in our descriptor, or
+    // 0xFFF00001 for our own (layers, macros, GPIO pins, registers, digipots,
+    // D-pad directions).
+    // For outputs to devices (keyboard LEDs), absent = any device's.
+    optional fixed32 target_collection = 11;
 }
 
 message Macro {
@@ -81,6 +88,9 @@ message Macro {
 // Usages pressed together in one step of a macro.
 message MacroEntry {
     repeated fixed32 usages = 1 [packed = true];
+    // The top-level collection of each usage, as Mapping.target_collection, in
+    // order. Only there if any of them has one.
+    repeated fixed32 collections = 2 [packed = true];
 }
 
 message Expression {
@@ -215,7 +225,7 @@ enum Variant {
 // doesn't know a field silently ignores it.
 enum Feature {
     FEATURE_UNKNOWN = 0;
-    FEATURE_SOURCE_COLLECTION = 1;
+    FEATURE_COLLECTIONS = 1;  // source, target and expression usages' top-level collections
     FEATURE_MONITOR = 2;
     FEATURE_PAIRING = 3;
     FEATURE_GPIO = 4;

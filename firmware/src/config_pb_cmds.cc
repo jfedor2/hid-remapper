@@ -167,7 +167,7 @@ static bool encode_device_info(uint32_t* length) {
     info.variant = REMAPPER_VARIANT;
     strncpy(info.board, REMAPPER_BOARD, sizeof(info.board) - 1);
 
-    info.features[info.features_count++] = hid_remapper_Feature_FEATURE_SOURCE_COLLECTION;
+    info.features[info.features_count++] = hid_remapper_Feature_FEATURE_COLLECTIONS;
     info.features[info.features_count++] = hid_remapper_Feature_FEATURE_MONITOR;
     if (get_gpio_valid_pins_mask() != 0) {
         info.features[info.features_count++] = hid_remapper_Feature_FEATURE_GPIO;

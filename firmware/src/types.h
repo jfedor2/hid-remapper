@@ -49,6 +49,22 @@ enum class ConfigCommand : int8_t {
 uint8_t intern_tlc(uint32_t tlc_usage);
 uint32_t tlc_usage(uint8_t tlc);
 
+// Our own made-up usages (pages 0xFFF1 to 0xFFF9: layers, macros, expressions, GPIO
+// pins, registers, digipots, MIDI, ADC inputs, D-pad directions) are in a top-level
+// collection of our own, which is always number 1. A source or target that doesn't say
+// which collection one of those is in means ours. That includes the D-pad directions we
+// make from devices' hat switches, whatever collection the hat switch is in.
+#define REMAPPER_TLC_USAGE 0xFFF00001
+#define REMAPPER_TLC 1
+
+inline bool is_remapper_usage(uint32_t usage) {
+    return (usage >= 0xFFF10000) && (usage < 0xFFFA0000);
+}
+
+inline uint8_t canonical_tlc(uint32_t usage, uint8_t tlc) {
+    return ((tlc == 0) && is_remapper_usage(usage)) ? REMAPPER_TLC : tlc;
+}
+
 struct usage_def_t {
     uint8_t report_id;
     uint8_t size;
@@ -187,6 +203,7 @@ struct reverse_mapping_t {
     uint8_t default_value = 0;  // should be int32_t theoretically, but currently all defaults fit uint8_t
     uint16_t target_port = 0;  // port_path() of the devices whose outputs it goes to, 0 = all
     bool is_relative = false;
+    uint8_t target_tlc = 0;  // canonical_tlc() of the target
     std::vector<out_usage_def_t> our_usages;
     std::vector<map_source_t> sources;
 };
@@ -288,6 +305,13 @@ struct __attribute__((packed)) mapping_config_t {
     uint16_t source_port = 0;  // port_path(), 0 = any
     uint16_t target_port = 0;
     uint8_t source_tlc = 0;  // top-level collection the source input is in, intern_tlc(); 0 = any
+    uint8_t target_tlc = 0;  // top-level collection of the target usage, intern_tlc()
+};
+
+// A usage in a macro: our output usage and its top-level collection (intern_tlc()).
+struct __attribute__((packed)) macro_usage_t {
+    uint32_t usage;
+    uint8_t tlc;
 };
 
 struct __attribute__((packed)) config_version_t {

@@ -647,25 +647,72 @@ const common_target_usages = {
 const MOUSE_TLC = '00010002';
 const GAMEPAD_TLC = '00010005';
 const KEYBOARD_TLC = '00010006';
+const CONSUMER_TLC = '000c0001';
+const REMAPPER_TLC = 'fff00001';  // our own made-up usages (pages 0xfff1 to 0xfff9)
 
+function is_remapper_usage(usage) {
+    const page = parseInt(usage.slice(2, 6), 16);
+    return (page >= 0xfff1) && (page <= 0xfff9);
+}
+
+// The top-level collection a target usage (8 hex digits) is in with one of the built-in
+// descriptors, as hex digits, or '' for none. Keyboard LEDs are outputs to devices, and
+// without a collection they go to any device's. The firmware does the same with older configs.
+export function target_tlc(descriptor_number, usage) {
+    const page = parseInt(usage.slice(2, 6), 16);
+    if ((parseInt(usage, 16) == 0) || (page == 0x0008)) {
+        return '';
+    }
+    if (is_remapper_usage(usage)) {
+        return REMAPPER_TLC;
+    }
+    switch (descriptor_number) {
+        case 0:
+        case 1:
+            if (page == 0x0007) {
+                return KEYBOARD_TLC;
+            }
+            if (((page == 0x000c) && (usage != '0x000c0238')) || (page == 0x000b)) {
+                return CONSUMER_TLC;
+            }
+            return MOUSE_TLC;
+        case 2:
+        case 3:
+        case 4:
+        case 5:
+            return GAMEPAD_TLC;
+        default:
+            return '';
+    }
+}
+
+function with_target_tlcs(descriptor_number, defs) {
+    return Object.fromEntries(Object.entries(defs).map(([usage, def]) => {
+        const tlc = target_tlc(descriptor_number, usage);
+        return [tlc ? '0x' + tlc + usage.slice(2) : usage, def];
+    }));
+}
+
+// Our own usages among them (the D-pad directions) are in our collection instead.
 function in_tlc(tlc, defs, usage_class) {
     return Object.fromEntries(Object.entries(defs)
         .filter(([usage, def]) => def['class'] == usage_class)
-        .map(([usage, def]) => ['0x' + tlc + usage.slice(2), def]));
+        .map(([usage, def]) => ['0x' + (is_remapper_usage(usage) ? REMAPPER_TLC : tlc) + usage.slice(2), def]));
 }
 
 usages['source_tlc'] = {
     ...in_tlc(MOUSE_TLC, usages['source_0'], 'mouse'),
     ...in_tlc(GAMEPAD_TLC, usages['source_1'], 'gamepad'),
     ...in_tlc(KEYBOARD_TLC, usages['source'], 'keyboard'),
+    ...Object.fromEntries(Object.entries(in_tlc(REMAPPER_TLC, usages['source'], 'other'))
+        .filter(([usage, def]) => is_remapper_usage('0x' + usage.slice(10)))),
 };
 
-Object.assign(usages[0], common_target_usages);
-Object.assign(usages[2], common_target_usages);
-Object.assign(usages[3], common_target_usages);
-Object.assign(usages[4], common_target_usages);
-Object.assign(usages[5], common_target_usages);
+// Target usages are in the top-level collections of our descriptor (see target_tlc()).
+for (const n of [0, 2, 3, 4, 5]) {
+    usages[n] = with_target_tlcs(n, { ...usages[n], ...common_target_usages });
+}
 usages[1] = usages[0]; // absolute mouse & keyboard is the same as regular mouse & keyboard
-usages[6] = { ...common_target_usages }; // custom: the descriptor's own usages come from the device
+usages[6] = with_target_tlcs(6, common_target_usages); // custom: the descriptor's own usages come from the device
 
 export default usages;

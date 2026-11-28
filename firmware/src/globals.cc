@@ -36,7 +36,7 @@ std::vector<mapping_config_t> config_mappings;
 
 uint8_t resolution_multiplier = 0;
 
-std::vector<std::vector<uint32_t>> macros[NMACROS];
+std::vector<std::vector<macro_usage_t>> macros[NMACROS];
 
 std::vector<expr_elem_t> expressions[NEXPRESSIONS];
 
@@ -56,8 +56,8 @@ uint16_t custom_product_id = 0;
 bool boot_protocol_keyboard = false;
 bool boot_protocol_updated = false;
 
-static uint32_t tlc_usages[MAX_TLCS] = { 0 };  // [0] is "unknown"
-static uint8_t tlc_count = 1;
+static uint32_t tlc_usages[MAX_TLCS] = { 0, REMAPPER_TLC_USAGE };  // [0] is "unknown"
+static uint8_t tlc_count = 2;
 
 uint8_t intern_tlc(uint32_t tlc_usage) {
     if (tlc_usage == 0) {

@@ -54,6 +54,63 @@ static mapping_config_t mapping_from_legacy(const mapping_config11_t& mapping) {
     };
 }
 
+// Older configs don't say what top-level collections usages are in. Our own made-up usages
+// are in ours, and each of the built-in descriptors has a usage in one collection only, so
+// a target's collection is clear. Keyboard LEDs (outputs to devices) go to any device's.
+static uint8_t legacy_target_tlc(uint32_t usage) {
+    if ((usage == 0) || is_remapper_usage(usage)) {
+        return canonical_tlc(usage, 0);
+    }
+    uint16_t page = usage >> 16;
+    if (page == 0x0008) {
+        return 0;
+    }
+    switch (our_descriptor_number) {
+        case 0:  // keyboard, mouse and consumer control
+        case 1:  // the same with an absolute mouse
+            if (page == 0x0007) {
+                return intern_tlc(0x00010006);
+            }
+            if (((page == 0x000C) && (usage != 0x000C0238)) || (page == 0x000B)) {
+                return intern_tlc(0x000C0001);
+            }
+            return intern_tlc(0x00010002);
+        case 2:
+        case 3:
+        case 4:
+        case 5:  // gamepads
+            return intern_tlc(0x00010005);
+        default:
+            return 0;
+    }
+}
+
+// Fills in the top-level collections.
+static void add_legacy_tlcs() {
+    for (auto& mapping : config_mappings) {
+        mapping.source_tlc = canonical_tlc(mapping.source_usage, 0);
+        mapping.target_tlc = legacy_target_tlc(mapping.target_usage);
+    }
+    my_mutex_enter(MutexId::MACROS);
+    for (int i = 0; i < NMACROS; i++) {
+        for (auto& entry : macros[i]) {
+            for (auto& item : entry) {
+                item.tlc = legacy_target_tlc(item.usage);
+            }
+        }
+    }
+    my_mutex_exit(MutexId::MACROS);
+    my_mutex_enter(MutexId::EXPRESSIONS);
+    for (int i = 0; i < NEXPRESSIONS; i++) {
+        for (auto& elem : expressions[i]) {
+            if (elem.op == Op::PUSH_USAGE) {
+                elem.tlc = canonical_tlc(elem.val, 0);
+            }
+        }
+    }
+    my_mutex_exit(MutexId::EXPRESSIONS);
+}
+
 void load_config_v3_v4(const uint8_t* persisted_config) {
     persist_config_v4_t* config = (persist_config_v4_t*) persisted_config;
     if (config->version == 3) {
@@ -87,7 +144,7 @@ void load_config_v3_v4(const uint8_t* persisted_config) {
                 macros[i].push_back({});
                 macros[i].back().reserve(entry_len);
                 for (int k = 0; k < entry_len; k++) {
-                    macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                    macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                     macros_config_ptr += sizeof(macro_item_t);
                 }
             }
@@ -121,7 +178,7 @@ void load_config_v5(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -154,7 +211,7 @@ void load_config_v6(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -210,7 +267,7 @@ void load_config_v7_v8(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -269,7 +326,7 @@ void load_config_v9(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -330,7 +387,7 @@ void load_config_v10(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -391,7 +448,7 @@ void load_config_v11(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -451,7 +508,7 @@ void load_config_v12(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -519,7 +576,7 @@ void load_config_v13(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -555,7 +612,7 @@ void load_config_v13(const uint8_t* persisted_config) {
     my_mutex_exit(MutexId::QUIRKS);
 }
 
-bool load_config(const uint8_t* persisted_config) {
+static bool load_legacy_config(const uint8_t* persisted_config) {
     if (!checksum_ok(persisted_config, PERSISTED_CONFIG_SIZE) || !persisted_version_ok(persisted_config)) {
         return false;
     }
@@ -654,7 +711,7 @@ bool load_config(const uint8_t* persisted_config) {
             macros[i].push_back({});
             macros[i].back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back(((macro_item_t*) macros_config_ptr)->usage);
+                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -689,6 +746,14 @@ bool load_config(const uint8_t* persisted_config) {
     }
     my_mutex_exit(MutexId::QUIRKS);
 
+    return true;
+}
+
+bool load_config(const uint8_t* persisted_config) {
+    if (!load_legacy_config(persisted_config)) {
+        return false;
+    }
+    add_legacy_tlcs();
     return true;
 }
 

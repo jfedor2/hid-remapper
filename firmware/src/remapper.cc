@@ -50,7 +50,8 @@ std::vector<reverse_mapping_t> reverse_mapping_macros;
 std::vector<reverse_mapping_t> reverse_mapping_layers;
 
 std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_usages;  // report_id -> usage -> usage_def
-std::unordered_map<uint32_t, usage_def_t> our_usages_flat;
+std::unordered_map<uint64_t, usage_def_t> our_usages_flat;  // our_usage_key() -> usage_def
+uint64_t our_tlcs = 0;  // bit mask of the top-level collections our usages are in
 bool have_dpad = false;
 usage_def_t our_dpad_usage;  // only valid if have_dpad is true
 
@@ -124,14 +125,14 @@ struct midi_device_t {
 std::vector<midi_device_t> midi_devices;
 std::unordered_map<uint64_t, int32_t*> midi_states;
 
-std::unordered_map<uint32_t, int32_t> accumulated;  // usage -> relative movement, * 1000
+std::unordered_map<uint64_t, int32_t> accumulated;  // our_usage_key() -> relative movement, * 1000
 uint8_t layer_state_mask = 1;
 
 std::vector<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
 
 struct macro_entry_t {
     uint8_t duration_left;
-    std::vector<uint32_t> items;
+    std::vector<macro_usage_t> items;
 };
 
 std::queue<macro_entry_t> macro_queue;
@@ -403,6 +404,7 @@ enum Derived : uint8_t {
 // port is a port_path() as mappings have it (which inputs they take), tlc the
 // top-level collection the input has to be in (intern_tlc(); 0 = any).
 static inline uint64_t state_slot_key(uint32_t usage, uint16_t port, bool raw, bool passthrough, Derived derived, uint8_t tlc) {
+    tlc = canonical_tlc(usage, tlc);
     return ((uint64_t) tlc << 56) | ((uint64_t) derived << 50) | (passthrough ? ((uint64_t) 1 << 49) : 0) | (raw ? ((uint64_t) 1 << 48) : 0) | ((uint64_t) port << 32) | usage;
 }
 
@@ -488,19 +490,28 @@ static Merge default_merge(uint32_t usage) {
     return ((usage == 0x00010033) || (usage == 0x00010034) || (usage == 0x000200C4) || (usage == 0x000200C5)) ? Merge::MAX : Merge::SUM;
 }
 
+// One of our own usages: on that page and in our top-level collection.
+static inline bool is_ours(uint32_t usage, uint8_t tlc, uint32_t page) {
+    return ((usage & 0xFFFF0000) == page) && (canonical_tlc(usage, tlc) == REMAPPER_TLC);
+}
+
+// What our_usages_flat and accumulated are keyed by.
+static inline uint64_t our_usage_key(uint8_t tlc, uint32_t usage) {
+    return ((uint64_t) tlc << 32) | usage;
+}
+
 // Inputs that don't come from devices have a single state of our own:
 // a list with one item that's there from the start.
-static bool is_own_input(uint32_t usage, Derived derived) {
-    uint32_t usage_page = usage & 0xFFFF0000;
+static bool is_own_input(uint32_t usage, Derived derived, uint8_t tlc) {
     return (derived != INPUT) ||
-           (usage_page == EXPR_USAGE_PAGE) ||
-           (usage_page == REGISTER_USAGE_PAGE) ||
-           (usage_page == GPIO_USAGE_PAGE) ||
-           (usage_page == ADC_USAGE_PAGE);
+           is_ours(usage, tlc, EXPR_USAGE_PAGE) ||
+           is_ours(usage, tlc, REGISTER_USAGE_PAGE) ||
+           is_ours(usage, tlc, GPIO_USAGE_PAGE) ||
+           is_ours(usage, tlc, ADC_USAGE_PAGE);
 }
 
 static inline bool is_own_input(uint64_t key) {
-    return is_own_input(key_usage(key), key_derived(key));
+    return is_own_input(key_usage(key), key_derived(key), key_tlc(key));
 }
 
 // Device inputs' lists are filled in by update_their_descriptor_derivates().
@@ -511,7 +522,7 @@ static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, 
         return &search->second;
     }
     input_list_t list;
-    if (is_own_input(usage, derived)) {
+    if (is_own_input(usage, derived, tlc)) {
         int32_t* state = alloc_state_slot();
         if (state == NULL) {
             return NULL;
@@ -564,7 +575,7 @@ static inline const input_list_t* get_derived_input(Derived derived, uint32_t us
 
 // Our own state for an input that doesn't come from devices, for writing to it.
 inline int32_t* get_state_ptr(uint32_t usage, uint16_t port, bool raw = false, Derived derived = INPUT, uint8_t tlc = 0) {
-    if (!is_own_input(usage, derived)) {
+    if (!is_own_input(usage, derived, tlc)) {
         return NULL;
     }
     const input_list_t* list = get_input_list(usage, port, false, raw, false, derived, tlc);
@@ -630,18 +641,35 @@ static inline bool pressed(const input_list_t* list) {
     return (mapping_value(list) != 0) && (mapping_value(list, PREV_STATE_OFFSET) == 0);
 }
 
-// The top-level collection one of our usages is in.
-static uint8_t our_tlc(uint32_t usage) {
-    auto search = our_usages_flat.find(usage);
-    if (search != our_usages_flat.end()) {
-        return search->second.tlc;
-    }
+// Our usage definition for a usage in a top-level collection, or NULL.
+static const usage_def_t* find_our_usage(uint8_t tlc, uint32_t usage) {
+    auto search = our_usages_flat.find(our_usage_key(tlc, usage));
+    return (search != our_usages_flat.end()) ? &search->second : NULL;
+}
+
+// Our array range that has a usage in a top-level collection, or NULL.
+static const usage_usage_def_t* find_our_array_usage(uint8_t tlc, uint32_t usage) {
     for (auto const& array_usage : our_array_range_usages) {
-        if ((usage >= array_usage.usage) && (usage <= array_usage.usage_def.usage_maximum)) {
-            return array_usage.usage_def.tlc;
+        if ((usage >= array_usage.usage) && (usage <= array_usage.usage_def.usage_maximum) && (array_usage.usage_def.tlc == tlc)) {
+            return &array_usage;
+        }
+    }
+    return NULL;
+}
+
+// The (first) top-level collection one of our usages is in.
+static uint8_t our_tlc(uint32_t usage) {
+    for (uint8_t tlc = 1; tlc < MAX_TLCS; tlc++) {
+        if ((our_tlcs & ((uint64_t) 1 << tlc)) && ((find_our_usage(tlc, usage) != NULL) || (find_our_array_usage(tlc, usage) != NULL))) {
+            return tlc;
         }
     }
     return 0;
+}
+
+// What sources_list is sorted by: target collection, target port, target usage.
+static inline uint64_t target_key(uint8_t tlc, uint16_t port, uint32_t usage) {
+    return ((uint64_t) tlc << 48) | ((uint64_t) port << 32) | usage;
 }
 
 void set_mapping_from_config() {
@@ -680,32 +708,32 @@ void set_mapping_from_config() {
     for (auto const& mapping : config_mappings) {
         uint8_t layer_mask = mapping.layer_mask;
         uint16_t source_port = mapping.source_port;
-        uint8_t source_tlc = mapping.source_tlc;
-        if (is_own_input(mapping.source_usage, INPUT)) {
+        uint8_t source_tlc = canonical_tlc(mapping.source_usage, mapping.source_tlc);
+        if (is_own_input(mapping.source_usage, INPUT, source_tlc)) {
             source_port = 0;
-            source_tlc = 0;
         }
         mapping_tlcs |= (uint64_t) 1 << source_tlc;
         uint16_t target_port = mapping.target_port;
-        if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
+        uint8_t target_tlc = canonical_tlc(mapping.target_usage, mapping.target_tlc);
+        if (is_ours(mapping.target_usage, target_tlc, LAYERS_USAGE_PAGE)) {
             uint16_t layer = mapping.target_usage & 0xFFFF;
             if (mapping.flags & MAPPING_FLAG_STICKY) {
                 // sticky layer-triggering mappings are forces to NOT be present on the layer they trigger
                 layer_mask &= ~(1 << layer);
                 // but for unmapped passthrough purposes we pretend they are
-                mapped_on_layers[((uint64_t) mapping.source_tlc << 32) | mapping.source_usage] |= (1 << layer) & ((1 << NLAYERS) - 1);
+                mapped_on_layers[((uint64_t) source_tlc << 32) | mapping.source_usage] |= (1 << layer) & ((1 << NLAYERS) - 1);
             } else {
                 // non-sticky layer-triggering mappings are forced to BE present on the layer they trigger
                 layer_mask |= (1 << layer) & ((1 << NLAYERS) - 1);
             }
         }
 
-        if ((mapping.target_usage & 0xFFFF0000) == GPIO_USAGE_PAGE) {
+        if (is_ours(mapping.target_usage, target_tlc, GPIO_USAGE_PAGE)) {
             uint16_t pin = mapping.target_usage & 0xFFFF;
             gpio_out_mask_ |= 1 << pin;
         }
 
-        if ((mapping.source_usage & 0xFFFF0000) == GPIO_USAGE_PAGE) {
+        if (is_ours(mapping.source_usage, source_tlc, GPIO_USAGE_PAGE)) {
             uint16_t pin = mapping.source_usage & 0xFFFF;
             gpio_in_mask_ |= 1 << pin;
         }
@@ -714,7 +742,7 @@ void set_mapping_from_config() {
         bool hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
         // Macros are triggered by a press; a sticky flag doesn't change that.
         bool sticky = ((mapping.flags & MAPPING_FLAG_STICKY) != 0) &&
-                      ((mapping.target_usage & 0xFFFF0000) != MACRO_USAGE_PAGE);
+                      !is_ours(mapping.target_usage, target_tlc, MACRO_USAGE_PAGE);
         Derived trigger = tap ? (hold ? TAP_OR_HOLD : TAP) : (hold ? HOLD : INPUT);
 
         if (assign_input_list(mapping.source_usage, source_port, false, false, INPUT, source_tlc) &&
@@ -726,9 +754,9 @@ void set_mapping_from_config() {
             const input_list_t* trigger_input = get_derived_input(trigger, mapping.source_usage, source_port, source_tlc);
             const input_list_t* sticky_input = sticky ? get_derived_input(STICKY, mapping.source_usage, source_port, source_tlc) : NULL;
             bool value_x1000 = (trigger == INPUT) &&
-                               (((mapping.source_usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
-                                   ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE));
-            sources_list.emplace_back(((uint64_t) target_port << 32) | mapping.target_usage, (map_source_t){
+                               (is_ours(mapping.source_usage, source_tlc, EXPR_USAGE_PAGE) ||
+                                   is_ours(mapping.source_usage, source_tlc, REGISTER_USAGE_PAGE));
+            sources_list.emplace_back(target_key(target_tlc, target_port, mapping.target_usage), (map_source_t){
                 .usage = mapping.source_usage,
                 .scaling = mapping.scaling,
                 .sticky = sticky,
@@ -741,7 +769,7 @@ void set_mapping_from_config() {
 
             if (sticky) {
                 sticky_usage_map[((uint64_t) source_tlc << 56) | ((uint64_t) trigger << 48) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
-                if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
+                if (is_ours(mapping.target_usage, target_tlc, LAYERS_USAGE_PAGE)) {
                     sticky_layer_resets.push_back((sticky_layer_reset_t){
                         .trigger = trigger_input,
                         .sticky_state = get_state_ptr(mapping.source_usage, source_port, false, STICKY, source_tlc),
@@ -754,23 +782,24 @@ void set_mapping_from_config() {
                 tap_hold_usage_set.insert(((uint64_t) source_tlc << 48) | ((uint64_t) source_port << 32) | mapping.source_usage);
             }
 
-            if ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE) {
+            if (is_ours(mapping.source_usage, source_tlc, REGISTER_USAGE_PAGE)) {
                 register_ptrs.push_back((register_ptrs_t){
                     .register_ptr = &registers[(mapping.source_usage & 0xFFFF) - 1],
-                    .state_ptr = get_state_ptr(mapping.source_usage, source_port),
+                    .state_ptr = get_state_ptr(mapping.source_usage, source_port, false, INPUT, source_tlc),
                 });
             }
         }
         // if a usage appears in an expression, consider it mapped
-        if ((mapping.source_usage & 0xFFFF0000) == EXPR_USAGE_PAGE) {
+        if (is_ours(mapping.source_usage, source_tlc, EXPR_USAGE_PAGE)) {
             uint8_t expr = (mapping.source_usage & 0xFFFF) - 1;
             for (auto const& elem : expressions[expr]) {
                 if (elem.op == Op::PUSH_USAGE) {
-                    mapped_on_layers[((uint64_t) elem.tlc << 32) | elem.val] |= layer_mask;
-                    mapping_tlcs |= (uint64_t) 1 << elem.tlc;
+                    uint8_t elem_tlc = canonical_tlc(elem.val, elem.tlc);
+                    mapped_on_layers[((uint64_t) elem_tlc << 32) | elem.val] |= layer_mask;
+                    mapping_tlcs |= (uint64_t) 1 << elem_tlc;
 
                     // if a GPIO pin usage appears in an expression, it's an "in" pin
-                    if ((elem.val & 0xFFFF0000) == GPIO_USAGE_PAGE) {
+                    if (is_ours(elem.val, elem_tlc, GPIO_USAGE_PAGE)) {
                         uint16_t pin = elem.val & 0xFFFF;
                         gpio_in_mask_ |= 1 << pin;
                     }
@@ -783,9 +812,9 @@ void set_mapping_from_config() {
     my_mutex_enter(MutexId::MACROS);
     for (int macro = 0; macro < NMACROS; macro++) {
         for (auto const& usages : macros[macro]) {
-            for (uint32_t usage : usages) {
-                if ((usage & 0xFFFF0000) == GPIO_USAGE_PAGE) {
-                    uint16_t pin = usage & 0xFFFF;
+            for (auto const& item : usages) {
+                if (is_ours(item.usage, item.tlc, GPIO_USAGE_PAGE)) {
+                    uint16_t pin = item.usage & 0xFFFF;
                     gpio_out_mask_ |= 1 << pin;
                 }
             }
@@ -847,16 +876,16 @@ void set_mapping_from_config() {
         }
         sources_list.reserve(sources_list.size() + passthrough_count);
 
-        auto add_passthrough = [&](uint32_t target) {
+        auto add_passthrough = [&](uint8_t target_tlc, uint32_t target) {
             uint32_t source = passthrough_source(target);
             if (source == 0) {
                 return;
             }
-            uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(source, our_tlc(target));
+            uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(source, target_tlc);
             if (unmapped_layers) {
                 const input_list_t* input = assign_input_list(source, 0, false, true);
                 if (input != NULL) {
-                    sources_list.emplace_back(target, (map_source_t){
+                    sources_list.emplace_back(target_key(target_tlc, 0, target), (map_source_t){
                         .usage = source,
                         .layer_mask = unmapped_layers,
                         .input = input,
@@ -865,13 +894,13 @@ void set_mapping_from_config() {
             }
         };
 
-        for (auto const& [usage, usage_def] : our_usages_flat) {
-            add_passthrough(usage);
+        for (auto const& [key, usage_def] : our_usages_flat) {
+            add_passthrough(usage_def.tlc, key & 0xFFFFFFFF);
         }
 
         for (auto const& array_usage : our_array_range_usages) {
             for (uint32_t usage = array_usage.usage; usage <= array_usage.usage_def.usage_maximum; usage++) {
-                add_passthrough(usage);
+                add_passthrough(array_usage.usage_def.tlc, usage);
             }
         }
 
@@ -881,7 +910,8 @@ void set_mapping_from_config() {
                 if (unmapped_layers) {
                     const input_list_t* input = assign_input_list(usage, 0, false, true);
                     if (input != NULL) {
-                        sources_list.emplace_back(usage, (map_source_t){
+                        // to any device's output
+                        sources_list.emplace_back(target_key(0, 0, usage), (map_source_t){
                             .usage = usage,
                             .layer_mask = unmapped_layers,
                             .input = input,
@@ -911,9 +941,10 @@ void set_mapping_from_config() {
             continue;
         }
         uint32_t target = sources_list[i].first & 0xFFFFFFFF;
-        if ((target & 0xFFFF0000) == MACRO_USAGE_PAGE) {
+        uint8_t target_tlc = sources_list[i].first >> 48;
+        if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
             n_macros++;
-        } else if ((target & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
+        } else if (is_ours(target, target_tlc, LAYERS_USAGE_PAGE)) {
             n_layers++;
         } else {
             n_others++;
@@ -931,9 +962,11 @@ void set_mapping_from_config() {
         }
         uint16_t target_port = (port_target >> 32) & 0xFFFF;
         uint32_t target = port_target & 0xFFFFFFFF;
+        uint8_t target_tlc = port_target >> 48;
         reverse_mapping_t rev_map = {
             .target = target,
             .target_port = target_port,
+            .target_tlc = target_tlc,
         };
         rev_map.sources.reserve(group_end - group_start);
         for (auto it = group_start; it != group_end; it++) {
@@ -943,34 +976,31 @@ void set_mapping_from_config() {
         if (our_descriptor->default_value != nullptr) {
             rev_map.default_value = our_descriptor->default_value(target);
         }
-        if ((target == (DIGIPOT_USAGE_PAGE | 0)) ||
-            (target == (DIGIPOT_USAGE_PAGE | 1)) ||
-            (target == (DIGIPOT_USAGE_PAGE | 2)) ||
-            (target == (DIGIPOT_USAGE_PAGE | 3))) {
+        if (is_ours(target, target_tlc, DIGIPOT_USAGE_PAGE) && ((target & 0xFFFF) <= 3)) {
             rev_map.default_value = 128;
         }
-        if ((target & 0xFFFF0000) == GPIO_USAGE_PAGE) {
+        if (is_ours(target, target_tlc, GPIO_USAGE_PAGE)) {
             rev_map.our_usages.push_back((out_usage_def_t){
                 .data = gpio_out_state,
                 .len = sizeof(gpio_out_state),
                 .size = 1,
                 .bitpos = (uint16_t) (target & 0xFFFF),
             });
-        } else if ((target & 0xFFFF0000) == DIGIPOT_USAGE_PAGE) {
+        } else if (is_ours(target, target_tlc, DIGIPOT_USAGE_PAGE)) {
             rev_map.our_usages.push_back((out_usage_def_t){
                 .data = (uint8_t*) digipot_state,
                 .len = sizeof(digipot_state),
                 .size = 9,
                 .bitpos = (uint16_t) ((target & 0xFFFF) * 16),
             });
-        } else if ((target & 0xFFFF0000) == DPAD_USAGE_PAGE) {
+        } else if (is_ours(target, target_tlc, DPAD_USAGE_PAGE) && have_dpad) {
             rev_map.our_usages.push_back((out_usage_def_t){
                 .data = &dpad_state,
                 .len = sizeof(dpad_state),
                 .size = 1,
                 .bitpos = (uint16_t) ((target & 0xFFFF) - 1) & 0x03,
             });
-        } else if ((target & 0xFFFF0000) == REGISTER_USAGE_PAGE) {
+        } else if (is_ours(target, target_tlc, REGISTER_USAGE_PAGE)) {
             rev_map.our_usages.push_back((out_usage_def_t){
                 .data = (uint8_t*) registers,
                 .len = sizeof(registers),
@@ -978,29 +1008,23 @@ void set_mapping_from_config() {
                 .bitpos = (uint16_t) (((target & 0xFFFF) - 1) * 8 * sizeof(registers[0])),
             });
         } else {
-            bool handled = false;
-            for (auto const& array_usage : our_array_range_usages) {
-                if ((target >= array_usage.usage) && (target <= array_usage.usage_def.usage_maximum)) {
-                    our_report_t* our_report = find_our_report(array_usage.usage_def.report_id);
-                    if (our_report == nullptr) {
-                        break;
-                    }
+            const usage_usage_def_t* array_usage = find_our_array_usage(target_tlc, target);
+            if (array_usage != NULL) {
+                our_report_t* our_report = find_our_report(array_usage->usage_def.report_id);
+                if (our_report != nullptr) {
                     rev_map.our_usages.push_back((out_usage_def_t){
                         .data = our_report->data(),
                         .len = our_report->size,
-                        .size = array_usage.usage_def.size,
-                        .bitpos = array_usage.usage_def.bitpos,
-                        .array_count = (uint8_t) std::min<uint32_t>(array_usage.usage_def.count, 255),
-                        .array_index = array_usage.usage_def.logical_minimum + target - array_usage.usage,
+                        .size = array_usage->usage_def.size,
+                        .bitpos = array_usage->usage_def.bitpos,
+                        .array_count = (uint8_t) std::min<uint32_t>(array_usage->usage_def.count, 255),
+                        .array_index = array_usage->usage_def.logical_minimum + target - array_usage->usage,
                     });
-                    handled = true;
-                    break;
                 }
-            }
-            if (!handled) {
-                auto search = our_usages_flat.find(target);
-                if (search != our_usages_flat.end()) {
-                    const usage_def_t& our_usage = search->second;
+            } else {
+                const usage_def_t* found = find_our_usage(target_tlc, target);
+                if (found != NULL) {
+                    const usage_def_t& our_usage = *found;
                     our_report_t* our_report = find_our_report(our_usage.report_id);
                     if (our_report != nullptr) {
                         rev_map.our_usages.push_back((out_usage_def_t){
@@ -1014,9 +1038,9 @@ void set_mapping_from_config() {
                 }
             }
         }
-        if ((target & 0xFFFF0000) == MACRO_USAGE_PAGE) {
+        if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
             reverse_mapping_macros.push_back(std::move(rev_map));
-        } else if ((target & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
+        } else if (is_ours(target, target_tlc, LAYERS_USAGE_PAGE)) {
             reverse_mapping_layers.push_back(std::move(rev_map));
         } else {
             reverse_mapping.push_back(std::move(rev_map));
@@ -1525,7 +1549,7 @@ void process_mapping(bool auto_repeat) {
 
     for (auto& rev_map : reverse_mapping) {
         uint32_t target = rev_map.target;
-        bool register_target = (target & 0xFFFF0000) == REGISTER_USAGE_PAGE;
+        bool register_target = is_ours(target, rev_map.target_tlc, REGISTER_USAGE_PAGE);
         if (rev_map.is_relative) {
             for (auto& map_source : rev_map.sources) {
                 if (!has_input(map_source.input)) {
@@ -1554,9 +1578,9 @@ void process_mapping(bool auto_repeat) {
                 }
                 if (value != 0) {
                     if (target == V_SCROLL_USAGE || target == H_SCROLL_USAGE) {
-                        accumulated[target] += handle_scroll(map_source, target, value * RESOLUTION_MULTIPLIER, now);
+                        accumulated[our_usage_key(rev_map.target_tlc, target)] += handle_scroll(map_source, target, value * RESOLUTION_MULTIPLIER, now);
                     } else {
-                        accumulated[target] += value;
+                        accumulated[our_usage_key(rev_map.target_tlc, target)] += value;
                     }
                 }
             }
@@ -1634,33 +1658,29 @@ void process_mapping(bool auto_repeat) {
 
     // execute queued macros
     if (!macro_queue.empty()) {
-        for (uint32_t usage : macro_queue.front().items) {
-            if ((usage & 0xFFFF0000) == GPIO_USAGE_PAGE) {
+        for (auto const& item : macro_queue.front().items) {
+            uint32_t usage = item.usage;
+            if (is_ours(usage, item.tlc, GPIO_USAGE_PAGE)) {
                 put_bits(gpio_out_state, sizeof(gpio_out_state), (uint16_t) (usage & 0xFFFF), 1, 1);
-            } else if ((usage & 0xFFFF0000) == DPAD_USAGE_PAGE) {
+            } else if (is_ours(usage, item.tlc, DPAD_USAGE_PAGE) && have_dpad) {
                 put_bits(&dpad_state, sizeof(dpad_state), (uint16_t) (usage & 0xFFFF) - 1, 1, 1);
             } else {
-                bool handled = false;
-                for (auto const& array_usage : our_array_range_usages) {
-                    if ((usage >= array_usage.usage) && (usage <= array_usage.usage_def.usage_maximum)) {
-                        our_report_t* our_report = find_our_report(array_usage.usage_def.report_id);
-                        for (unsigned int i = 0; (our_report != nullptr) && (i < array_usage.usage_def.count); i++) {
-                            int32_t existing_val = get_bits(our_report->data(), our_report->size, array_usage.usage_def.bitpos + i * array_usage.usage_def.size, array_usage.usage_def.size);
-                            // theoretically zero could be a valid index, but let's ignore that for now
-                            if (existing_val == 0) {
-                                put_bits(our_report->data(), our_report->size, array_usage.usage_def.bitpos + i * array_usage.usage_def.size, array_usage.usage_def.size, array_usage.usage_def.logical_minimum + usage - array_usage.usage);
-                                break;
-                            }
+                const usage_usage_def_t* array_usage = find_our_array_usage(item.tlc, usage);
+                if (array_usage != NULL) {
+                    our_report_t* our_report = find_our_report(array_usage->usage_def.report_id);
+                    for (unsigned int i = 0; (our_report != nullptr) && (i < array_usage->usage_def.count); i++) {
+                        int32_t existing_val = get_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size);
+                        // theoretically zero could be a valid index, but let's ignore that for now
+                        if (existing_val == 0) {
+                            put_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size, array_usage->usage_def.logical_minimum + usage - array_usage->usage);
+                            break;
                         }
-                        // we don't do RollOver
-                        handled = true;
-                        break;
                     }
-                }
-                if (!handled) {
-                    auto search = our_usages_flat.find(usage);
-                    if (search != our_usages_flat.end()) {
-                        const usage_def_t& our_usage = search->second;
+                    // we don't do RollOver
+                } else {
+                    const usage_def_t* found = find_our_usage(item.tlc, usage);
+                    if (found != NULL) {
+                        const usage_def_t& our_usage = *found;
                         our_report_t* our_report = find_our_report(our_usage.report_id);
                         if (our_report != nullptr) {
                             put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, 1);
@@ -1690,11 +1710,11 @@ void process_mapping(bool auto_repeat) {
         *state = 0;
     }
 
-    for (auto& [usage, accumulated_val] : accumulated) {
+    for (auto& [key, accumulated_val] : accumulated) {
         if (accumulated_val == 0) {
             continue;
         }
-        usage_def_t& our_usage = our_usages_flat[usage];
+        usage_def_t& our_usage = our_usages_flat[key];
         our_report_t* our_report = find_our_report(our_usage.report_id);
         if (our_report == nullptr) {
             continue;
@@ -1799,7 +1819,7 @@ bool monitor_usage(uint32_t usage, int32_t value, uint16_t port, uint8_t tlc) {
         return false;
     }
     monitor_report[monitor_report_idx].items[monitor_usages_queued++] = {
-        .tlc = tlc_usage(tlc),
+        .tlc = tlc_usage(canonical_tlc(usage, tlc)),
         .usage = usage,
         .value = value,
         .port = port,
@@ -2263,6 +2283,10 @@ void update_their_descriptor_derivates() {
                 if ((list_tlc != 0) && !tlc_lists) {
                     continue;
                 }
+                // "Any collection" for our own usages means ours, not a device's that has the same usage.
+                if ((list_tlc == 0) && is_remapper_usage(usage)) {
+                    continue;
+                }
                 input_list_t* list = find_input_list(usage, port, false, false, list_tlc);
                 if (list != NULL) {
                     scaled_lists.push_back(list);
@@ -2369,7 +2393,7 @@ void update_their_descriptor_derivates() {
     midi_states.clear();
     for (auto& [key, list] : input_lists) {
         uint32_t usage = key_usage(key);
-        if (((usage & 0xFFFF0000) != MIDI_USAGE_PAGE) || key_passthrough(key) || (key_derived(key) != INPUT)) {
+        if (!is_ours(usage, key_tlc(key), MIDI_USAGE_PAGE) || key_passthrough(key) || (key_derived(key) != INPUT)) {
             continue;
         }
         bool raw = key_raw(key);
@@ -2473,8 +2497,10 @@ void update_their_descriptor_derivates() {
             for (auto dev_addr_int_rep_id : search->second) {
                 auto port_search = interface_ports.find(dev_addr_int_rep_id >> 16);
                 uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
-                if (port_path_matches(rev_map.target_port, port)) {
-                    auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
+                auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
+                // A target without a top-level collection goes to any device's output.
+                if (port_path_matches(rev_map.target_port, port) &&
+                    ((rev_map.target_tlc == 0) || (rev_map.target_tlc == our_usage2.tlc))) {
                     rev_map.our_usages.push_back((out_usage_def_t){
                         .data = out_reports[dev_addr_int_rep_id],
                         .len = out_report_sizes[dev_addr_int_rep_id],
@@ -2506,6 +2532,7 @@ void parse_our_descriptor() {
     their_usages.erase(OUR_OUT_INTERFACE);
     has_report_id_theirs.erase(OUR_OUT_INTERFACE);
     our_usages_flat.clear();
+    our_tlcs = 0;
     our_array_range_usages.clear();
     have_dpad = false;
 
@@ -2540,14 +2567,15 @@ void parse_our_descriptor() {
         our_report_t* our_report = find_our_report(report_id);
         for (auto const& [usage, usage_def] : usage_map) {
             if (usage_def.usage_maximum == 0) {
-                our_usages_flat[usage] = usage_def;
+                our_usages_flat[our_usage_key(usage_def.tlc, usage)] = usage_def;
+                our_tlcs |= (uint64_t) 1 << usage_def.tlc;
                 if (usage == DPAD_USAGE) {
                     our_dpad_usage = usage_def;
                     have_dpad = true;
-                    our_usages_flat[DPAD_USAGE_LEFT] = (usage_def_t){ .tlc = usage_def.tlc };
-                    our_usages_flat[DPAD_USAGE_RIGHT] = (usage_def_t){ .tlc = usage_def.tlc };
-                    our_usages_flat[DPAD_USAGE_UP] = (usage_def_t){ .tlc = usage_def.tlc };
-                    our_usages_flat[DPAD_USAGE_DOWN] = (usage_def_t){ .tlc = usage_def.tlc };
+                    for (uint32_t dpad_usage : { DPAD_USAGE_LEFT, DPAD_USAGE_RIGHT, DPAD_USAGE_UP, DPAD_USAGE_DOWN }) {
+                        our_usages_flat[our_usage_key(REMAPPER_TLC, dpad_usage)] = (usage_def_t){ .tlc = REMAPPER_TLC };
+                    }
+                    our_tlcs |= (uint64_t) 1 << REMAPPER_TLC;
                 }
                 our_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | (usage_def.usage_maximum ? usage_def.usage_maximum : usage));
 
@@ -2564,6 +2592,7 @@ void parse_our_descriptor() {
                     .usage = usage,
                     .usage_def = usage_def,
                 });
+                our_tlcs |= (uint64_t) 1 << usage_def.tlc;
                 our_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
                 if (our_report != nullptr) {
                     put_bits(our_report->absolute_mask(), our_report->size, usage_def.bitpos, usage_def.size * usage_def.count, 0xFFFFFFFF);

@@ -97,7 +97,7 @@ You can put `/* comments */` in expressions, but they are not saved to the devic
 
 Use `input_state` to fetch the state of relative usages like a mouse axis and non-binary absolute usages like a D-pad or an analog stick or trigger. Use `input_state_binary` to fetch the state of binary absolute usages (buttons). (With several devices plugged in, `input_state` also gives 0 or 1 for buttons.)
 
-Mice and game controllers use some of the same usage codes, like 0x00010030 for the X axis. To fetch only the game controller's, put its top-level collection in front of the usage code (see `0x00120034` below), the same way the input of a mapping can be given with the collection the Monitor shows.
+Mice and game controllers use some of the same usage codes, like 0x00010030 for the X axis. To fetch only the game controller's, put its top-level collection in front of the usage code (see `0x00120034` below), the same way the input of a mapping can be given with the collection the Monitor shows. HID Remapper's own usage codes (expressions, registers, GPIO pins, D-pad directions and so on) are in a collection of their own, 0xFFF00001, so `0xfff50001` and `0xfff00001fff50001` are the same register.
 
 The values stored on the stack and in registers are 32-bit integers that are multiplied by 1000 to simulate fractional values. Therefore it is impossible to put 0.0001 on the stack. If you want to multiply a value by 0.0001, first multiply it by 0.001 and then by 0.1.
 

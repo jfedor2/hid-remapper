@@ -46,7 +46,7 @@ extern uint8_t resolution_multiplier;
 #define NMACROS_8 8
 #define NLAYERS 4
 #define NMACROS 32
-extern std::vector<std::vector<uint32_t>> macros[NMACROS];
+extern std::vector<std::vector<macro_usage_t>> macros[NMACROS];
 
 #define NEXPRESSIONS 8
 extern std::vector<expr_elem_t> expressions[NEXPRESSIONS];

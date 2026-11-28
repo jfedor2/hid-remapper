@@ -1,5 +1,5 @@
 import crc32 from './crc.js';
-import usages from './usages.js';
+import usages, { target_tlc } from './usages.js';
 import examples from './examples.js';
 import * as pbdev from './pb_device.js';
 import { BLOB_CONFIG, BLOB_DEVICE_INFO, READ_BEGIN, SUPPORTED_COMPAT_VERSION, sleep } from './pb_device.js';
@@ -346,6 +346,15 @@ function split_usage(usage) {
     return { tlc: 0, usage: parseInt(digits, 16) >>> 0 };
 }
 
+// Our own made-up usages (layers, macros, expressions, GPIO pins, registers, D-pad, ...) are in a
+// top-level collection of our own.
+const REMAPPER_TLC = 0xfff00001;
+
+function is_remapper_usage(usage) {
+    const u = split_usage(usage).usage;
+    return (u >= 0xfff10000) && (u < 0xfffa0000);
+}
+
 function join_usage(tlc, usage) {
     return (tlc ? hex(tlc, 8) + (usage >>> 0).toString(16).padStart(8, '0') : hex(usage, 8));
 }
@@ -382,7 +391,8 @@ function config_from_pb(c, pb) {
     let macros = Array.from({ length: NMACROS }, () => []);
     for (const macro of c.macros) {
         if (macro.index < NMACROS) {
-            macros[macro.index] = macro.entries.map((entry) => entry.usages.map((usage) => hex(usage, 8)));
+            macros[macro.index] = macro.entries.map((entry) =>
+                entry.usages.map((usage, i) => join_usage(entry.collections?.[i] ?? 0, usage)));
         }
     }
 
@@ -422,7 +432,7 @@ function config_from_pb(c, pb) {
         'custom_vendor_id': hex(optional_field(c, 'custom_vendor_id', 0), 4),
         'custom_product_id': hex(optional_field(c, 'custom_product_id', 0), 4),
         'mappings': c.mappings.map((m) => ({
-            'target_usage': hex(m.target_usage, 8),
+            'target_usage': join_usage(optional_field(m, 'target_collection', 0), m.target_usage),
             'source_usage': join_usage(optional_field(m, 'source_collection', 0), m.source_usage),
             'scaling': optional_field(m, 'scaling', DEFAULT_SCALING),
             'layers': mask_to_layer_list(m.layer_mask),
@@ -454,9 +464,10 @@ function config_to_pb(cfg) {
         'config_version': CONFIG_VERSION,
         'mappings': cfg['mappings'].map((m) => {
             const source = split_usage(m['source_usage']);
+            const target = split_usage(m['target_usage']);
             let mapping = {
                 'source_usage': source.usage,
-                'target_usage': parseInt(m['target_usage'], 16) >>> 0,
+                'target_usage': target.usage,
                 'layer_mask': layer_list_to_mask(m['layers']),
                 'sticky': m['sticky'],
                 'tap': m['tap'],
@@ -470,12 +481,22 @@ function config_to_pb(cfg) {
             if (source.tlc != 0) {
                 mapping['source_collection'] = source.tlc;
             }
+            if (target.tlc != 0) {
+                mapping['target_collection'] = target.tlc;
+            }
             return mapping;
         }),
         'macros': cfg['macros'].slice(0, NMACROS)
             .map((macro, i) => ({
                 'index': i,
-                'entries': macro.map((entry) => ({ 'usages': entry.map((usage) => parseInt(usage, 16) >>> 0) })),
+                'entries': macro.map((entry) => {
+                    const items = entry.map(split_usage);
+                    const macro_entry = { 'usages': items.map((item) => item.usage) };
+                    if (items.some((item) => item.tlc != 0)) {
+                        macro_entry['collections'] = items.map((item) => item.tlc);
+                    }
+                    return macro_entry;
+                }),
             }))
             .filter((macro) => macro['entries'].length > 0),
         'expressions': cfg['expressions'].slice(0, NEXPRESSIONS)
@@ -644,7 +665,7 @@ function set_macros_ui_state() {
                 const item_element = add_macro_item(entry_element);
                 const usage_button_element = item_element.querySelector('.macro_item_usage');
                 usage_button_element.querySelector('.button_label').innerText = readable_target_usage_name(item);
-                usage_button_element.title = item;
+                usage_button_element.title = short_usage_hex(item);
                 usage_button_element.setAttribute('data-hid-usage', item);
             }
             if (entry.length == 0) {
@@ -759,6 +780,21 @@ function set_ui_state() {
                 mapping[field] = (port > 0) ? '1.' + port + '.0.0' : ANY_PORT;
             }
         }
+        // Usages didn't say which top-level collection they're in. With the built-in descriptors
+        // that's clear for targets, and our own usages (layers, expressions, ...) are in ours.
+        const as_target = (usage) => {
+            const digits = hex(split_usage(usage).usage, 8);
+            const tlc = target_tlc(config['our_descriptor_number'], digits);
+            return tlc ? '0x' + tlc + digits.slice(2) : usage;
+        };
+        const as_source = (usage) => is_remapper_usage(usage) ? join_usage(REMAPPER_TLC, split_usage(usage).usage) : usage;
+        for (const mapping of config['mappings']) {
+            mapping['target_usage'] = as_target(mapping['target_usage']);
+            mapping['source_usage'] = as_source(mapping['source_usage']);
+        }
+        config['macros'] = config['macros'].map((macro) => macro.map((entry) => entry.map(as_target)));
+        config['expressions'] = config['expressions'].map((expr) =>
+            expr.replace(/(^|\s)(0x[0-9a-f]{1,8})(?=\s|$)/gi, (match, space, usage) => space + as_source(usage)));
     }
     if (config['version'] < CONFIG_VERSION) {
         config['version'] = CONFIG_VERSION;
@@ -853,13 +889,13 @@ function add_mapping(mapping) {
     source_button.querySelector('.button_label').innerText =
         'source_name' in mapping ? mapping['source_name'] : readable_usage_name(mapping['source_usage']);
     source_button.setAttribute('data-hid-usage', mapping['source_usage']);
-    source_button.title = mapping['source_usage'];
+    source_button.title = short_usage_hex(mapping['source_usage']);
     source_button.addEventListener("click", show_usage_modal(mapping, 'source', clone));
     set_port_badge(source_button, mapping['source_port']);
     const target_button = clone.querySelector(".target_button");
     target_button.querySelector('.button_label').innerText = readable_target_usage_name(mapping['target_usage']);
     target_button.setAttribute('data-hid-usage', mapping['target_usage']);
-    target_button.title = mapping['target_usage'];
+    target_button.title = short_usage_hex(mapping['target_usage']);
     target_button.addEventListener("click", show_usage_modal(mapping, 'target', clone));
     set_port_badge(target_button, mapping['target_port']);
     container.appendChild(clone);
@@ -1007,7 +1043,7 @@ function display_error_html(message) {
 }
 
 function check_json_version(config_version) {
-    if (!([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].includes(config_version))) {
+    if (!Number.isInteger(config_version) || (config_version < 3) || (config_version > CONFIG_VERSION)) {
         throw new Error("Incompatible version.");
     }
 }
@@ -1168,7 +1204,7 @@ function show_usage_modal(mapping_, source_or_target, element_) {
                 element.querySelector('.button_label').innerText =
                     source_or_target == "source" ? readable_usage_name(usage) : readable_target_usage_name(usage);
 
-                element.title = usage;
+                element.title = short_usage_hex(usage);
 
                 if (source_or_target == "target") {
                     set_forced_layers(mapping, element.closest(".mapping_container"));
@@ -1263,7 +1299,7 @@ function setup_usage_modal(source_or_target) {
         for (const [usage, usage_def] of Object.entries(relevant_usages)) {
             let clone = template.content.cloneNode(true).firstElementChild;
             clone.innerText = usage_def['name'];
-            clone.title = usage;
+            clone.title = short_usage_hex(usage);
             clone.setAttribute('data-hid-usage', usage);
             usage_classes[usage_def['class']].appendChild(clone);
         }
@@ -1271,11 +1307,11 @@ function setup_usage_modal(source_or_target) {
 
     let known_usages;
     if (source_or_target == 'source') {
-        // Mouse, gamepad and keyboard usages in their top-level collections, the rest without one.
-        add_usage_buttons(usages['source_tlc']);
+        // Mouse, gamepad and keyboard usages and our own in their top-level collections, media keys without one.
         const other_source_usages = Object.fromEntries(
-            Object.entries(usages['source']).filter(([usage, def]) => def['class'] != 'keyboard'));
+            Object.entries(usages['source']).filter(([usage, def]) => (def['class'] != 'keyboard') && !is_remapper_usage(usage)));
         add_usage_buttons(other_source_usages);
+        add_usage_buttons(usages['source_tlc']);
         known_usages = { ...usages['source_tlc'], ...other_source_usages };
     } else {
         add_usage_buttons(usages[config['our_descriptor_number']]);
@@ -1286,7 +1322,7 @@ function setup_usage_modal(source_or_target) {
         if (!(usage_ in known_usages)) {
             let clone = template.content.cloneNode(true).firstElementChild;
             clone.innerText = readable_usage_name(usage_);
-            clone.title = usage_;
+            clone.title = short_usage_hex(usage_);
             clone.setAttribute('data-hid-usage', usage_);
             usage_classes['extra'].appendChild(clone);
         }
@@ -1542,15 +1578,16 @@ function layer_list_to_mask(layers) {
     return layer_mask;
 }
 
+// Usages without a name show as short_usage_hex().
 function readable_usage_name(usage, default_to_hex = true) {
     if (usage in usages['source_tlc']) {
         return usages['source_tlc'][usage]['name'];
     }
     const split = split_usage(usage);
-    if (split.tlc != 0) {
-        return base_usage_name(hex(split.usage, 8), tlc_input_labels(split.tlc), false) || (default_to_hex ? usage : '');
-    }
-    return base_usage_name(usage, config['input_labels'], default_to_hex);
+    const name = (split.tlc != 0) ?
+        base_usage_name(hex(split.usage, 8), tlc_input_labels(split.tlc)) :
+        base_usage_name(usage, config['input_labels']);
+    return name || (default_to_hex ? short_usage_hex(usage) : '');
 }
 
 // "0x0001000500010035" -> "1:5:1:35" (collection page:id:usage page:id), "0x00090001" -> "9:1".
@@ -1560,7 +1597,7 @@ function short_usage_hex(usage) {
     return [...(split.tlc != 0 ? halves(split.tlc) : []), ...halves(split.usage)].join(':');
 }
 
-function base_usage_name(usage, input_labels, default_to_hex) {
+function base_usage_name(usage, input_labels) {
     if (usage in usages['source_' + input_labels]) {
         return usages['source_' + input_labels][usage]['name'];
     }
@@ -1592,18 +1629,22 @@ function base_usage_name(usage, input_labels, default_to_hex) {
                 return prefix + ' PB';
         }
     }
-    return default_to_hex ? usage : '';
+    return '';
 }
 
 function readable_target_usage_name(usage) {
-    return (usage in usages[config['our_descriptor_number']]) ? usages[config['our_descriptor_number']][usage]['name'] : usage;
+    if (usage in usages[config['our_descriptor_number']]) {
+        return usages[config['our_descriptor_number']][usage]['name'];
+    }
+    // Usages of a custom descriptor have the usual names.
+    return readable_usage_name(usage);
 }
 
 function set_forced_layers(mapping, mapping_container) {
     for (let i = 0; i < NLAYERS; i++) {
         mapping_container.querySelector(".layer_checkbox" + i).disabled = false;
     }
-    const usage_int = parseInt(mapping['target_usage'], 16);
+    const usage_int = split_usage(mapping['target_usage']).usage;
     if (((usage_int & 0xFFFF0000) >>> 0) == LAYERS_USAGE_PAGE) {
         const layer = usage_int & 0xFFFF;
         const layer_checkbox = mapping_container.querySelector(".layer_checkbox" + layer);
@@ -1693,10 +1734,8 @@ function update_monitor_ui(usage, value, port) {
         const container = document.getElementById("monitor_container");
         element = template.content.cloneNode(true).firstElementChild;
         element.querySelector('.monitor_usage .usage_label').innerText = short_usage_hex(usage);
-        element.querySelector('.monitor_usage .usage_label').title = usage;
         const port_badge = element.querySelector('.monitor_usage .hub_port_badge');
         port_badge.innerText = port_path_to_string(port);
-        port_badge.title = 'Port ' + port_path_to_string(port);
         if (port == 0) {
             port_badge.classList.add('d-none');
         } else {
@@ -1770,7 +1809,6 @@ function show_connected_devices() {
             const badge = document.createElement('span');
             badge.className = 'badge bg-info rounded-pill me-1';
             badge.innerText = port;
-            badge.title = 'Port ' + port;
             element.append(badge);
         }
         element.append(d.vendor_id.toString(16).padStart(4, '0') + ':' + d.product_id.toString(16).padStart(4, '0'));
@@ -1922,13 +1960,17 @@ function usage_search_onchange(element) {
         let hits = 0;
         modal_element.querySelectorAll('.usage_button').forEach((usage_button) => {
             const label = usage_button.innerText.toLowerCase().replaceAll(" ", "");
-            usage_button.classList.toggle('d-none', !label.includes(query));
+            // Usage codes as in the config find them too, with or without the collection.
+            const code = (usage_button.getAttribute('data-hid-usage') || '').toLowerCase();
+            const codes = query.startsWith('0x') ? [code, '0x' + code.slice(-8)] : [];
+            const match = label.includes(query) || codes.some((c) => c.includes(query));
+            usage_button.classList.toggle('d-none', !match);
             usage_button.removeAttribute('data-preferred-result');
-            if (label.includes(query)) {
+            if (match) {
                 hits++;
                 last_match = usage_button;
             }
-            if (label == query) {
+            if ((label == query) || codes.includes(query)) {
                 exact_match = usage_button;
             }
         });

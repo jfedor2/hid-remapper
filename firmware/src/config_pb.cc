@@ -48,7 +48,7 @@ static const uint8_t MAX_OP = (uint8_t) Op::DEADZONE2;
 // replaces the current config. Starts out with the defaults.
 struct staged_config_t {
     std::vector<mapping_config_t> mappings;
-    std::vector<std::vector<uint32_t>> macros[NMACROS];
+    std::vector<std::vector<macro_usage_t>> macros[NMACROS];
     std::vector<expr_elem_t> expressions[NEXPRESSIONS];
     std::vector<quirk_t> quirks;
 
@@ -112,23 +112,36 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
                             (m.hold ? MAPPING_FLAG_HOLD : 0)),
         .source_port = (uint16_t) m.source_port,
         .target_port = (uint16_t) m.target_port,
-        .source_tlc = m.has_source_collection ? intern_tlc(m.source_collection) : (uint8_t) 0,
+        .source_tlc = canonical_tlc(m.source_usage, m.has_source_collection ? intern_tlc(m.source_collection) : (uint8_t) 0),
+        .target_tlc = canonical_tlc(m.target_usage, m.has_target_collection ? intern_tlc(m.target_collection) : (uint8_t) 0),
     });
     return true;
 }
 
 static bool decode_macro_entry(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* entries = (std::vector<std::vector<uint32_t>>*) *arg;
-    entries->emplace_back();
+    auto* entries = (std::vector<std::vector<macro_usage_t>>*) *arg;
+    std::vector<uint32_t> usages;
+    std::vector<uint32_t> collections;
     hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
     e.usages.funcs.decode = decode_fixed32_list;
-    e.usages.arg = &entries->back();
-    return pb_decode(stream, hid_remapper_MacroEntry_fields, &e);
+    e.usages.arg = &usages;
+    e.collections.funcs.decode = decode_fixed32_list;
+    e.collections.arg = &collections;
+    if (!pb_decode(stream, hid_remapper_MacroEntry_fields, &e)) {
+        return false;
+    }
+    auto& entry = entries->emplace_back();
+    entry.reserve(usages.size());
+    for (size_t i = 0; i < usages.size(); i++) {
+        uint8_t tlc = (i < collections.size()) ? intern_tlc(collections[i]) : 0;
+        entry.push_back((macro_usage_t){ .usage = usages[i], .tlc = canonical_tlc(usages[i], tlc) });
+    }
+    return true;
 }
 
 static bool decode_macro(pb_istream_t* stream, const pb_field_t* field, void** arg) {
     auto* staged = (staged_config_t*) *arg;
-    std::vector<std::vector<uint32_t>> entries;
+    std::vector<std::vector<macro_usage_t>> entries;
     hid_remapper_Macro m = hid_remapper_Macro_init_zero;
     m.entries.funcs.decode = decode_macro_entry;
     m.entries.arg = &entries;
@@ -181,6 +194,7 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
             if (next_usage < operand_collections.size()) {
                 tlc = intern_tlc(operand_collections[next_usage]);
             }
+            tlc = canonical_tlc(val, tlc);
             next_usage++;
         }
         elems.push_back((expr_elem_t){ .op = (Op) op, .tlc = tlc, .val = val });
@@ -381,23 +395,6 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
 
 // Encoding (from the current config)
 
-static bool encode_fixed32_packed(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* list = (const std::vector<uint32_t>*) *arg;
-    if (list->empty()) {
-        return true;
-    }
-    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
-        !pb_encode_varint(stream, list->size() * 4)) {
-        return false;
-    }
-    for (uint32_t value : *list) {
-        if (!pb_encode_fixed32(stream, &value)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
     for (auto const& mapping : config_mappings) {
         hid_remapper_Mapping m = hid_remapper_Mapping_init_zero;
@@ -417,6 +414,10 @@ static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void*
             m.has_source_collection = true;
             m.source_collection = tlc_usage(mapping.source_tlc);
         }
+        if (mapping.target_tlc != 0) {
+            m.has_target_collection = true;
+            m.target_collection = tlc_usage(mapping.target_tlc);
+        }
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Mapping_fields, &m)) {
             return false;
@@ -425,12 +426,41 @@ static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void*
     return true;
 }
 
+// A macro entry's usages, or (only if any of them has one) their top-level collections.
+template <bool collections>
+static bool encode_macro_usages(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* entry = (const std::vector<macro_usage_t>*) *arg;
+    bool any = !entry->empty();
+    if (collections) {
+        any = false;
+        for (auto const& item : *entry) {
+            any |= (item.tlc != 0);
+        }
+    }
+    if (!any) {
+        return true;
+    }
+    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
+        !pb_encode_varint(stream, entry->size() * 4)) {
+        return false;
+    }
+    for (auto const& item : *entry) {
+        uint32_t value = collections ? tlc_usage(item.tlc) : item.usage;
+        if (!pb_encode_fixed32(stream, &value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool encode_macro_entries(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* entries = (const std::vector<std::vector<uint32_t>>*) *arg;
+    auto* entries = (const std::vector<std::vector<macro_usage_t>>*) *arg;
     for (auto const& entry : *entries) {
         hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
-        e.usages.funcs.encode = encode_fixed32_packed;
+        e.usages.funcs.encode = encode_macro_usages<false>;
         e.usages.arg = (void*) &entry;
+        e.collections.funcs.encode = encode_macro_usages<true>;
+        e.collections.arg = (void*) &entry;
         // Empty entries are written too: they're steps of the macro.
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_MacroEntry_fields, &e)) {

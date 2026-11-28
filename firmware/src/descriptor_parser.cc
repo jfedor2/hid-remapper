@@ -83,6 +83,7 @@ static void add_synthetic_dpad_usages(std::unordered_map<uint8_t, std::unordered
         auto search = usage_map.find(DPAD_USAGE);
         if (search != usage_map.end()) {
             usage_def_t dpad_usage_def = search->second;
+            dpad_usage_def.tlc = REMAPPER_TLC;
             dpad_usage_def.is_array = true;
             dpad_usage_def.count = 1;
 
@@ -105,6 +106,13 @@ static void add_synthetic_dpad_usages(std::unordered_map<uint8_t, std::unordered
                 usage_map[DPAD_USAGE_UP] = dpad_usage_def;
                 dpad_usage_def.index_mask = 0b001110000;
                 usage_map[DPAD_USAGE_DOWN] = dpad_usage_def;
+            }
+        }
+        // Quirks (and the descriptors we make up for Xbox controllers) have D-pad
+        // directions of their own.
+        for (auto& [usage, usage_def] : usage_map) {
+            if ((usage & 0xFFFF0000) == DPAD_USAGE_PAGE) {
+                usage_def.tlc = REMAPPER_TLC;
             }
         }
     }
