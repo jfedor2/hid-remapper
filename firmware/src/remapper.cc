@@ -33,6 +33,7 @@ const uint32_t MACRO_USAGE_PAGE = 0xFFF20000;
 const uint32_t EXPR_USAGE_PAGE = 0xFFF30000;
 const uint32_t REGISTER_USAGE_PAGE = 0xFFF50000;
 const uint32_t MIDI_USAGE_PAGE = 0xFFF70000;
+const uint32_t ADC_USAGE_PAGE = 0xFFF80000;
 
 const uint32_t ROLLOVER_USAGE = 0x00070001;
 
@@ -53,7 +54,12 @@ bool have_dpad = false;
 usage_def_t our_dpad_usage;  // only valid if have_dpad is true
 
 std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<usage_usage_def_t>>> their_used_usages;  // dev_addr+interface -> report_id -> (usage, usage_def) vector
-std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<int32_t*>>> array_range_usages;          // dev_addr+interface -> report_id -> input_state ptr vector
+// An array range input's state for one of the usages in the range.
+struct range_state_t {
+    uint32_t usage;
+    int32_t* state;
+};
+std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<range_state_t>>> array_range_usages;  // dev_addr+interface -> report_id -> states, sorted by usage
 std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<usage_def_t>>> rollover_usages;          // dev_addr+interface -> report_id -> usage_def vector
 
 std::vector<sticky_usage_t> sticky_usages;
@@ -96,17 +102,25 @@ uint8_t or_items = 0;
 #define MAX_INPUT_STATES 1024
 #define PREV_STATE_OFFSET MAX_INPUT_STATES
 
-// What expressions read for tap/hold/sticky states of inputs that don't have them.
-static int32_t no_derived_state = 0;
-
 int32_t input_state[MAX_INPUT_STATES * 2];
-std::unordered_map<uint64_t, int32_t*> usage_state_ptr;  // usage -> input_state pointer
-uint32_t used_state_slots = 0;
+uint32_t used_state_slots = 0;           // how many have ever been handed out since the config was set
+std::vector<int32_t*> free_state_slots;  // returned by devices that were unplugged
+
+// Everything that's read as an input, by state_slot_key(). See input_list_t.
+std::unordered_map<uint64_t, input_list_t> input_lists;
+std::vector<input_ref_t> input_refs;
+
+// What expressions read for tap/hold/sticky states of inputs that don't have them (an empty list).
+static const input_list_t no_derived_input;
+
+// MIDI devices' states, by midi_state_key(). We only learn about a MIDI input when a message
+// with it arrives, so they're made then (if something reads that input), not when the device is plugged in.
+std::unordered_map<uint64_t, int32_t*> midi_states;
 
 std::unordered_map<uint32_t, int32_t> accumulated;  // usage -> relative movement, * 1000
 uint8_t layer_state_mask = 1;
 
-std::vector<int32_t*> relative_usages;  // input_state pointers
+std::vector<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
 
 struct macro_entry_t {
     uint8_t duration_left;
@@ -339,10 +353,10 @@ void validate_expressions() {
     }
 }
 
-void invalidate_expr_state_ptr_cache() {
+void invalidate_expr_input_cache() {
     for (uint8_t i = 0; i < NEXPRESSIONS; i++) {
         for (auto& elem : expressions[i]) {
-            elem.state_ptr = NULL;
+            elem.input = NULL;
         }
     }
 }
@@ -384,43 +398,129 @@ static inline uint64_t state_slot_key(uint32_t usage, uint8_t hub_port, bool raw
     return ((uint64_t) derived << 42) | (passthrough ? ((uint64_t) 1 << 41) : 0) | (raw ? ((uint64_t) 1 << 40) : 0) | ((uint64_t) hub_port << 32) | usage;
 }
 
-bool assign_state_slot(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough = false, Derived derived = INPUT) {
-    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
-    if (usage_state_ptr.count(key) == 0) {
-        if (used_state_slots >= MAX_INPUT_STATES) {
-            printf("out of input_state slots!");
-            return false;
-        }
-
-        usage_state_ptr[key] = input_state + used_state_slots++;
+static int32_t* alloc_state_slot() {
+    if (!free_state_slots.empty()) {
+        int32_t* slot = free_state_slots.back();
+        free_state_slots.pop_back();
+        return slot;
     }
-    return true;
+    if (used_state_slots >= MAX_INPUT_STATES) {
+        printf("out of input_state slots!\n");
+        return NULL;
+    }
+    return input_state + used_state_slots++;
 }
 
-inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT) {
+static void free_state_slot(int32_t* slot) {
+    *slot = 0;
+    *(slot + PREV_STATE_OFFSET) = 0;
+    free_state_slots.push_back(slot);
+}
+
+// Inputs that don't come from devices have a single state of our own:
+// a list with one item that's there from the start.
+static bool is_own_input(uint32_t usage, Derived derived) {
+    uint32_t usage_page = usage & 0xFFFF0000;
+    return (derived != INPUT) ||
+           (usage_page == EXPR_USAGE_PAGE) ||
+           (usage_page == REGISTER_USAGE_PAGE) ||
+           (usage_page == GPIO_USAGE_PAGE) ||
+           (usage_page == ADC_USAGE_PAGE);
+}
+
+static inline bool is_own_input(uint64_t key) {
+    return is_own_input(key & 0xFFFFFFFF, (Derived) (key >> 42));
+}
+
+// Device inputs' lists are filled in by update_their_descriptor_derivates().
+static input_list_t* assign_input_list(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough = false, Derived derived = INPUT) {
     uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
-    auto search = usage_state_ptr.find(key);
-    if (search != usage_state_ptr.end()) {
-        return search->second;
+    auto search = input_lists.find(key);
+    if (search != input_lists.end()) {
+        return &search->second;
     }
-
-    if (assign_if_absent) {
-        if (assign_state_slot(usage, hub_port, raw, passthrough, derived)) {
-            their_descriptor_updated = true;
-            return usage_state_ptr[key];  // it's zero, but maybe someone wants to write to it
+    input_list_t list;
+    if (is_own_input(usage, derived)) {
+        int32_t* state = alloc_state_slot();
+        if (state == NULL) {
+            return NULL;
         }
+        // Lists hold offsets, so input_refs can grow here; the next rebuild keeps this item.
+        list.offset = input_refs.size();
+        list.count = 1;
+        input_refs.push_back({ .state = state, .neutral = 0 });
     }
+    return &input_lists.emplace(key, list).first->second;
+}
 
+static input_list_t* find_input_list(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough) {
+    auto search = input_lists.find(state_slot_key(usage, hub_port, raw, passthrough, INPUT));
+    return (search != input_lists.end()) ? &search->second : NULL;
+}
+
+static inline const input_list_t* get_input_list(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT) {
+    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
+    auto search = input_lists.find(key);
+    if (search != input_lists.end()) {
+        return &search->second;
+    }
+    if (assign_if_absent) {
+        const input_list_t* list = assign_input_list(usage, hub_port, raw, passthrough, derived);
+        if (list != NULL) {
+            their_descriptor_updated = true;  // so that devices that have it add themselves
+        }
+        return list;
+    }
     return NULL;
 }
 
-inline int32_t* get_derived_state_ptr(Derived derived, uint32_t usage, uint8_t hub_port) {
-    return get_state_ptr(usage, hub_port, false, false, false, derived);
+static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint8_t hub_port) {
+    return get_input_list(usage, hub_port, false, false, false, derived);
+}
+
+// Our own state for an input that doesn't come from devices, for writing to it.
+inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool raw = false, Derived derived = INPUT) {
+    if (!is_own_input(usage, derived)) {
+        return NULL;
+    }
+    const input_list_t* list = get_input_list(usage, hub_port, false, raw, false, derived);
+    return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset].state : NULL;
+}
+
+// The input's value: with several devices that have it, the sum of their
+// deviations from neutral (for buttons, how many have it pressed).
+// prev = PREV_STATE_OFFSET gives the value from the previous frame.
+static inline int32_t input_value(const input_list_t* list, uint32_t prev = 0) {
+    if (list->count == 0) {
+        return 0;
+    }
+    const input_ref_t* ref = input_refs.data() + list->offset;
+    if (list->count == 1) {
+        return ref->state[prev];
+    }
+    int32_t value = ref->neutral;
+    for (uint16_t i = 0; i < list->count; i++) {
+        value += ref[i].state[prev] - ref[i].neutral;
+    }
+    return value;
+}
+
+// For 32-bit float inputs, which can't be added up: the first device's value.
+static inline float input_float(const input_list_t* list, uint32_t prev = 0) {
+    int32_t bits = (list->count > 0) ? input_refs[list->offset].state[prev] : 0;
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// Something feeds the input (inputs nothing feeds don't take part in mappings).
+static inline bool has_input(const input_list_t* list) {
+    return list->count > 0;
 }
 
 // The input was pressed (or the tap/hold state became active) this frame.
-static inline bool pressed(const int32_t* state_ptr) {
-    return (*state_ptr != 0) && (*(state_ptr + PREV_STATE_OFFSET) == 0);
+static inline bool pressed(const input_list_t* list) {
+    return (input_value(list) != 0) && (input_value(list, PREV_STATE_OFFSET) == 0);
 }
 
 void set_mapping_from_config() {
@@ -433,14 +533,20 @@ void set_mapping_from_config() {
     std::unordered_map<uint32_t, uint8_t> mapped_on_layers;  // usage -> layer mask
 
     validate_expressions();
-    invalidate_expr_state_ptr_cache();
+    invalidate_expr_input_cache();
 
     // Free the old buffers (clear() would keep them) so they don't add to the peak.
     std::vector<reverse_mapping_t>().swap(reverse_mapping);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_macros);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_layers);
     used_state_slots = 0;
-    usage_state_ptr.clear();
+    free_state_slots.clear();
+    input_lists.clear();
+    input_refs.clear();
+    midi_states.clear();
+    // The device interfaces' states go too, update_their_descriptor_derivates() makes new ones.
+    their_used_usages.clear();
+    array_range_usages.clear();
     register_ptrs.clear();
     memset(input_state, 0, sizeof(input_state));
     sticky_layer_resets.clear();
@@ -490,14 +596,14 @@ void set_mapping_from_config() {
                       ((mapping.target_usage & 0xFFFF0000) != MACRO_USAGE_PAGE);
         Derived trigger = tap ? (hold ? TAP_OR_HOLD : TAP) : (hold ? HOLD : INPUT);
 
-        if (assign_state_slot(mapping.source_usage, source_port, false) &&
+        if (assign_input_list(mapping.source_usage, source_port, false) &&
             ((trigger == INPUT) ||
-                (assign_state_slot(mapping.source_usage, source_port, false, false, TAP) &&
-                    assign_state_slot(mapping.source_usage, source_port, false, false, HOLD) &&
-                    assign_state_slot(mapping.source_usage, source_port, false, false, TAP_OR_HOLD))) &&
-            (!sticky || assign_state_slot(mapping.source_usage, source_port, false, false, STICKY))) {
-            int32_t* trigger_state = get_derived_state_ptr(trigger, mapping.source_usage, source_port);
-            int32_t* sticky_state = sticky ? get_derived_state_ptr(STICKY, mapping.source_usage, source_port) : NULL;
+                (assign_input_list(mapping.source_usage, source_port, false, false, TAP) &&
+                    assign_input_list(mapping.source_usage, source_port, false, false, HOLD) &&
+                    assign_input_list(mapping.source_usage, source_port, false, false, TAP_OR_HOLD))) &&
+            (!sticky || assign_input_list(mapping.source_usage, source_port, false, false, STICKY))) {
+            const input_list_t* trigger_input = get_derived_input(trigger, mapping.source_usage, source_port);
+            const input_list_t* sticky_input = sticky ? get_derived_input(STICKY, mapping.source_usage, source_port) : NULL;
             bool value_x1000 = (trigger == INPUT) &&
                                (((mapping.source_usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
                                    ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE));
@@ -510,15 +616,15 @@ void set_mapping_from_config() {
                 .value_x1000 = value_x1000,
                 .orig_source_port = orig_source_port,
                 .layer_mask = layer_mask,
-                .input_state = sticky ? sticky_state : trigger_state,
+                .input = sticky ? sticky_input : trigger_input,
             });
 
             if (sticky) {
                 sticky_usage_map[((uint64_t) trigger << 40) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
                 if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
                     sticky_layer_resets.push_back((sticky_layer_reset_t){
-                        .trigger_state = trigger_state,
-                        .sticky_state = sticky_state,
+                        .trigger = trigger_input,
+                        .sticky_state = get_state_ptr(mapping.source_usage, source_port, false, STICKY),
                         .layer_mask = layer_mask,
                         .layer = (uint8_t) (mapping.target_usage & 0xFFFF),
                     });
@@ -574,8 +680,8 @@ void set_mapping_from_config() {
         uint8_t hub_port = (key >> 32) & 0xFF;
         Derived trigger = (Derived) (key >> 40);
         sticky_usages.push_back((sticky_usage_t){
-            .trigger_state = get_derived_state_ptr(trigger, usage, hub_port),
-            .sticky_state = get_derived_state_ptr(STICKY, usage, hub_port),
+            .trigger = get_derived_input(trigger, usage, hub_port),
+            .sticky_state = get_state_ptr(usage, hub_port, false, STICKY),
             .layer_mask = layer_mask,
         });
     }
@@ -584,10 +690,10 @@ void set_mapping_from_config() {
         uint32_t usage = hub_port_usage & 0xFFFFFFFF;
         uint8_t hub_port = hub_port_usage >> 32;
         tap_hold_usages.push_back((tap_hold_usage_t){
-            .input_state = get_state_ptr(usage, hub_port),
-            .tap_state = get_derived_state_ptr(TAP, usage, hub_port),
-            .hold_state = get_derived_state_ptr(HOLD, usage, hub_port),
-            .tap_or_hold_state = get_derived_state_ptr(TAP_OR_HOLD, usage, hub_port),
+            .input = get_input_list(usage, hub_port),
+            .tap_state = get_state_ptr(usage, hub_port, false, TAP),
+            .hold_state = get_state_ptr(usage, hub_port, false, HOLD),
+            .tap_or_hold_state = get_state_ptr(usage, hub_port, false, TAP_OR_HOLD),
             .pressed_at = 0,
         });
     }
@@ -615,11 +721,12 @@ void set_mapping_from_config() {
             }
             uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(source);
             if (unmapped_layers) {
-                if (assign_state_slot(source, 0, false, true)) {
+                const input_list_t* input = assign_input_list(source, 0, false, true);
+                if (input != NULL) {
                     sources_list.emplace_back(target, (map_source_t){
                         .usage = source,
                         .layer_mask = unmapped_layers,
-                        .input_state = get_state_ptr(source, 0, false, false, true),
+                        .input = input,
                     });
                 }
             }
@@ -639,11 +746,12 @@ void set_mapping_from_config() {
             for (auto const& [usage, usage_def] : usage_map) {
                 uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(usage);
                 if (unmapped_layers) {
-                    if (assign_state_slot(usage, 0, false, true)) {
+                    const input_list_t* input = assign_input_list(usage, 0, false, true);
+                    if (input != NULL) {
                         sources_list.emplace_back(usage, (map_source_t){
                             .usage = usage,
                             .layer_mask = unmapped_layers,
-                            .input_state = get_state_ptr(usage, 0, false, false, true),
+                            .input = input,
                         });
                     }
                 }
@@ -699,28 +807,14 @@ void set_mapping_from_config() {
             rev_map.sources.push_back(it->second);
         }
         group_start = group_end;
-        const std::vector<map_source_t>& sources = rev_map.sources;
         if (our_descriptor->default_value != nullptr) {
             rev_map.default_value = our_descriptor->default_value(target);
-            // This helps in cases where nothing is plugged in to provide state for a source
-            // and a default of zero is not good, but the proper way to solve this would be
-            // to not execute mappings with unplugged sources.
-            for (auto const& source : sources) {
-                if (!source.sticky && !source.tap && !source.hold && (source.scaling == 1000)) {
-                    *(source.input_state) = rev_map.default_value;
-                }
-            }
         }
         if ((target == (DIGIPOT_USAGE_PAGE | 0)) ||
             (target == (DIGIPOT_USAGE_PAGE | 1)) ||
             (target == (DIGIPOT_USAGE_PAGE | 2)) ||
             (target == (DIGIPOT_USAGE_PAGE | 3))) {
             rev_map.default_value = 128;
-            for (auto const& source : sources) {
-                if (!source.sticky && !source.tap && !source.hold && (source.scaling == 1000)) {
-                    *(source.input_state) = 128;
-                }
-            }
         }
         if ((target & 0xFFFF0000) == GPIO_USAGE_PAGE) {
             rev_map.our_usages.push_back((out_usage_def_t){
@@ -860,10 +954,10 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 stack[++ptr] = elem.val;
                 break;
             case Op::INPUT_STATE:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? *elem.state_ptr * 1000 : 0;
+                stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
             case Op::ADD:
                 stack[ptr - 1] = stack[ptr - 1] + stack[ptr];
@@ -892,10 +986,10 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 stack[ptr] = (!stack[ptr]) * 1000;
                 break;
             case Op::INPUT_STATE_BINARY:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? !!(*elem.state_ptr) * 1000 : 0;
+                stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input) * 1000 : 0;
                 break;
             case Op::ABS:
                 stack[ptr] = labs(stack[ptr]);
@@ -941,15 +1035,15 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
             case Op::TAP_STATE:
             case Op::HOLD_STATE:
                 // These states only exist for inputs that have mappings with that flag.
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_derived_state_ptr(
+                if (elem.input == NULL) {
+                    elem.input = get_derived_input(
                         (elem.op == Op::STICKY_STATE) ? STICKY : ((elem.op == Op::TAP_STATE) ? TAP : HOLD),
                         stack[ptr], port_register);
-                    if (elem.state_ptr == NULL) {
-                        elem.state_ptr = &no_derived_state;
+                    if (elem.input == NULL) {
+                        elem.input = &no_derived_input;
                     }
                 }
-                stack[ptr] = (elem.op == Op::STICKY_STATE) ? *elem.state_ptr : *elem.state_ptr * 1000;
+                stack[ptr] = (elem.op == Op::STICKY_STATE) ? input_value(elem.input) : input_value(elem.input) * 1000;
                 break;
             case Op::BITWISE_OR:
                 stack[ptr - 1] = stack[ptr - 1] | stack[ptr];
@@ -963,16 +1057,16 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 stack[ptr] = ~stack[ptr];
                 break;
             case Op::PREV_INPUT_STATE:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? *(elem.state_ptr + PREV_STATE_OFFSET) * 1000 : 0;
+                stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_BINARY:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? !!(*(elem.state_ptr + PREV_STATE_OFFSET)) * 1000 : 0;
+                stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::STORE: {
                 int32_t reg_number = stack[ptr] / 1000 - 1;
@@ -1016,16 +1110,16 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
             case Op::EOL:
                 break;
             case Op::INPUT_STATE_FP32:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? 1000.0f * *((float*) elem.state_ptr) : 0;
+                stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input) : 0;
                 break;
             case Op::PREV_INPUT_STATE_FP32:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? 1000.0f * *((float*) elem.state_ptr + PREV_STATE_OFFSET) : 0;
+                stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input, PREV_STATE_OFFSET) : 0;
                 break;
             case Op::MIN:
                 stack[ptr - 1] = stack[ptr - 1] < stack[ptr] ? stack[ptr - 1] : stack[ptr];
@@ -1089,16 +1183,16 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 stack[++ptr] = 1000 * ((port_register == 0) || (active_ports_mask & (1 << port_register)));
                 break;
             case Op::INPUT_STATE_SCALED:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? *elem.state_ptr * 1000 : 0;
+                stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_SCALED:
-                if (elem.state_ptr == NULL) {
-                    elem.state_ptr = get_state_ptr(stack[ptr], port_register, true);
+                if (elem.input == NULL) {
+                    elem.input = get_input_list(stack[ptr], port_register, true);
                 }
-                stack[ptr] = (elem.state_ptr != NULL) ? *(elem.state_ptr + PREV_STATE_OFFSET) * 1000 : 0;
+                stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::DEADZONE: {
                 int32_t x = stack[ptr - 2] / 1000 - 128;
@@ -1185,8 +1279,8 @@ void process_mapping(bool auto_repeat) {
     frame_counter++;
 
     for (auto& tap_hold : tap_hold_usages) {
-        int32_t current = *tap_hold.input_state;
-        int32_t previous = *(tap_hold.input_state + PREV_STATE_OFFSET);
+        int32_t current = input_value(tap_hold.input);
+        int32_t previous = input_value(tap_hold.input, PREV_STATE_OFFSET);
         if ((current != 0) && (previous == 0)) {
             tap_hold.pressed_at = now;
         }
@@ -1196,7 +1290,7 @@ void process_mapping(bool auto_repeat) {
     }
 
     for (auto const& sticky : sticky_usages) {
-        if ((layer_state_mask & sticky.layer_mask) && pressed(sticky.trigger_state)) {
+        if ((layer_state_mask & sticky.layer_mask) && pressed(sticky.trigger)) {
             *sticky.sticky_state ^= (layer_state_mask & sticky.layer_mask);
         }
     }
@@ -1205,7 +1299,7 @@ void process_mapping(bool auto_repeat) {
     // the button again (the mapping isn't on the layer it activates, so the toggle
     // above doesn't see it).
     for (auto const& reset : sticky_layer_resets) {
-        if (pressed(reset.trigger_state) &&
+        if (pressed(reset.trigger) &&
             (*reset.sticky_state & reset.layer_mask) &&
             (layer_state_mask & (1 << reset.layer))) {
             *reset.sticky_state &= ~reset.layer_mask;
@@ -1218,8 +1312,8 @@ void process_mapping(bool auto_repeat) {
         for (auto const& map_source : rev_map.sources) {
             // Sticky mapping works even if it's not present on the currently active layers.
             if (map_source.sticky
-                    ? (*map_source.input_state & map_source.layer_mask)
-                    : ((map_source.layer_mask & layer_state_mask) && *map_source.input_state)) {
+                    ? (input_value(map_source.input) & map_source.layer_mask)
+                    : ((map_source.layer_mask & layer_state_mask) && input_value(map_source.input))) {
                 new_layer_state_mask |= 1 << i;
             }
         }
@@ -1254,7 +1348,7 @@ void process_mapping(bool auto_repeat) {
             continue;
         }
         for (auto const& map_source : rev_map.sources) {
-            if ((layer_state_mask & map_source.layer_mask) && pressed(map_source.input_state)) {
+            if ((layer_state_mask & map_source.layer_mask) && pressed(map_source.input)) {
                 my_mutex_enter(MutexId::MACROS);
                 for (auto const& usages : macros[macro]) {
                     macro_queue.push((macro_entry_t){ duration_left : macro_entry_duration, items : usages });
@@ -1286,10 +1380,10 @@ void process_mapping(bool auto_repeat) {
                 // A tap only lasts one frame, so like relative inputs it counts every frame.
                 if (auto_repeat || map_source.is_relative || map_source.tap) {
                     if (map_source.sticky) {
-                        value = !!(*map_source.input_state & map_source.layer_mask) * map_source.scaling;
+                        value = !!(input_value(map_source.input) & map_source.layer_mask) * map_source.scaling;
                     } else {
                         if (layer_state_mask & map_source.layer_mask) {
-                            value = *map_source.input_state;
+                            value = input_value(map_source.input);
                             if (map_source.is_binary) {
                                 value = !!value;
                             }
@@ -1311,23 +1405,25 @@ void process_mapping(bool auto_repeat) {
         } else {  // our_usage is absolute
             int32_t value = rev_map.default_value;
             for (auto const& map_source : rev_map.sources) {
-                if ((map_source.orig_source_port != 0) &&
-                    !(active_ports_mask & (1 << map_source.orig_source_port))) {
+                if (((map_source.orig_source_port != 0) &&
+                        !(active_ports_mask & (1 << map_source.orig_source_port))) ||
+                    !has_input(map_source.input)) {
                     continue;
                 }
+                int32_t input = input_value(map_source.input);
                 if (map_source.sticky) {
-                    if (*map_source.input_state & map_source.layer_mask) {
+                    if (input & map_source.layer_mask) {
                         value += 1 * map_source.scaling / 1000 - rev_map.default_value;
                     }
                 } else {
                     if ((layer_state_mask & map_source.layer_mask)) {
                         if (map_source.is_relative && !register_target) {
-                            if (*map_source.input_state * map_source.scaling > 0) {
+                            if (input * map_source.scaling > 0) {
                                 value += 1;
                             }
                         } else {
-                            if ((*map_source.input_state != 0) || (rev_map.default_value != 0)) {
-                                int32_t candidate = *map_source.input_state;
+                            if ((input != 0) || (rev_map.default_value != 0)) {
+                                int32_t candidate = input;
                                 if (map_source.is_binary) {
                                     candidate = !!candidate;
                                 }
@@ -1550,7 +1646,7 @@ bool monitor_usage(uint32_t usage, int32_t value, uint8_t hub_port) {
     return true;
 }
 
-inline void read_input(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx) {
+inline void read_input(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage) {
     int32_t value = 0;
     if (their_usage.is_array) {
         for (unsigned int i = 0; i < their_usage.count; i++) {
@@ -1571,37 +1667,28 @@ inline void read_input(const uint8_t* report, int len, uint32_t source_usage, co
     }
 
     if (their_usage.is_relative) {
-        if (their_usage.input_state_0 != NULL) {
-            *(their_usage.input_state_0) += value;
+        if (their_usage.state != NULL) {
+            *(their_usage.state) += value;
         }
-        if (their_usage.input_state_n != NULL) {
-            *(their_usage.input_state_n) = value;  // XXX does it need to be += ?
+    } else if ((their_usage.size == 1) || their_usage.is_array) {
+        if (their_usage.state != NULL) {
+            *(their_usage.state) = value;
         }
     } else {
-        int32_t scaled_value;
-        if (their_usage.should_be_scaled) {
-            scaled_value = (int64_t) (value - their_usage.logical_minimum) * 255 / (their_usage.logical_maximum - their_usage.logical_minimum);  // XXX
-        } else {
-            scaled_value = value;
-        }
-        if (their_usage.input_state_0 != NULL) {
-            if ((their_usage.size == 1) || their_usage.is_array) {
-                if (value) {
-                    *(their_usage.input_state_0) |= 1 << interface_idx;
-                } else {
-                    *(their_usage.input_state_0) &= ~(1 << interface_idx);
-                }
+        if (their_usage.state != NULL) {
+            if (their_usage.should_be_scaled) {
+                *(their_usage.state) = (int64_t) (value - their_usage.logical_minimum) * 255 / (their_usage.logical_maximum - their_usage.logical_minimum);  // XXX
             } else {
-                *(their_usage.input_state_0) = scaled_value;
+                *(their_usage.state) = value;
             }
         }
-        if (their_usage.input_state_n != NULL) {
-            *(their_usage.input_state_n) = scaled_value;
+        if (their_usage.raw_state != NULL) {
+            *(their_usage.raw_state) = value;
         }
     }
 }
 
-inline void read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint8_t hub_port) {
+inline void read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, const std::vector<range_state_t>& range_states) {
     // is_array and !is_relative is implied
     for (unsigned int i = 0; i < their_usage.count; i++) {
         uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
@@ -1609,21 +1696,10 @@ inline void read_input_range(const uint8_t* report, int len, uint32_t source_usa
         if ((bits >= their_usage.logical_minimum) &&
             (bits <= their_usage.logical_minimum + their_usage.usage_maximum - source_usage)) {
             uint32_t actual_usage = source_usage + bits - their_usage.logical_minimum;
-            int32_t* state_ptr_0 = get_state_ptr(actual_usage, 0);
-            if (state_ptr_0 != NULL) {
-                *state_ptr_0 |= 1 << interface_idx;
-            }
-            if (hub_port != HUB_PORT_NONE) {
-                int32_t* state_ptr_n = get_state_ptr(actual_usage, hub_port);
-                if (state_ptr_n != NULL) {
-                    *state_ptr_n = 1 << interface_idx;  // set the bit because in do_handle_received_report we clear it not knowing if it's "0" or "n"
-                }
-            }
-            if (their_usage.range_passthrough) {
-                int32_t* state_ptr_pt = get_state_ptr(actual_usage, 0, false, false, true);
-                if (state_ptr_pt != NULL) {
-                    *state_ptr_pt |= 1 << interface_idx;
-                }
+            auto search = std::lower_bound(range_states.begin(), range_states.end(), actual_usage,
+                [](const range_state_t& a, uint32_t usage) { return a.usage < usage; });
+            if ((search != range_states.end()) && (search->usage == actual_usage)) {
+                *(search->state) = 1;
             }
         }
     }
@@ -1745,15 +1821,16 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     }
 
     if (!is_rollover(report, len, interface, report_id)) {
-        for (int32_t* state_ptr : array_range_usages[interface][report_id]) {
-            *state_ptr &= ~(1 << interface_idx);
+        auto const& range_states = array_range_usages[interface][report_id];
+        for (auto const& range_state : range_states) {
+            *(range_state.state) = 0;
         }
 
         for (auto const& their : their_used_usages[interface][report_id]) {
             if (their.usage_def.usage_maximum == 0) {
-                read_input(report, len, their.usage, their.usage_def, interface_idx);
+                read_input(report, len, their.usage, their.usage_def);
             } else {
-                read_input_range(report, len, their.usage, their.usage_def, interface_idx, hub_port);
+                read_input_range(report, len, their.usage, their.usage_def, range_states);
             }
         }
     }
@@ -1802,6 +1879,33 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     my_mutex_exit(MutexId::THEIR_USAGES);
 }
 
+static inline uint64_t midi_state_key(uint8_t hub_port, uint32_t usage, bool raw) {
+    return ((uint64_t) hub_port << 33) | (raw ? ((uint64_t) 1 << 32) : 0) | usage;
+}
+
+// A MIDI device (we tell them apart by hub port) has a state for an input once a message
+// with it has arrived and something reads it. The first time, the lists that read it
+// get the new state at the next update_their_descriptor_derivates().
+static void set_midi_input_state(uint32_t usage, bool raw, int32_t value, uint8_t hub_port) {
+    uint64_t key = midi_state_key(hub_port, usage, raw);
+    auto search = midi_states.find(key);
+    if (search != midi_states.end()) {
+        *(search->second) = value;
+        return;
+    }
+    if ((find_input_list(usage, 0, raw, false) == NULL) &&
+        ((hub_port == HUB_PORT_NONE) || (find_input_list(usage, hub_port, raw, false) == NULL))) {
+        return;
+    }
+    int32_t* state = alloc_state_slot();
+    if (state == NULL) {
+        return;
+    }
+    *state = value;
+    midi_states[key] = state;
+    their_descriptor_updated = true;
+}
+
 void handle_received_midi(uint8_t hub_port, uint8_t* midi_msg) {
     if (hub_port == 0) {
         hub_port = HUB_PORT_NONE;
@@ -1841,22 +1945,20 @@ void handle_received_midi(uint8_t hub_port, uint8_t* midi_msg) {
             break;
     }
     if (usage != 0) {
-        set_input_state(usage, raw_val, scaled_val, 0);
-        if (hub_port != HUB_PORT_NONE) {
-            set_input_state(usage, raw_val, scaled_val, hub_port);
-        }
+        set_midi_input_state(usage, false, scaled_val, hub_port);
+        set_midi_input_state(usage, true, raw_val, hub_port);
         if (monitor_enabled) {
             monitor_usage(usage, raw_val, hub_port);
         }
     }
 }
 
-void set_input_state(uint32_t usage, int32_t state_raw, int32_t state_scaled, uint8_t hub_port) {
-    int32_t* state_ptr = get_state_ptr(usage, hub_port, false, true);
+void set_input_state(uint32_t usage, int32_t state_raw, int32_t state_scaled) {
+    int32_t* state_ptr = get_state_ptr(usage, 0, true);
     if (state_ptr != NULL) {
         *state_ptr = state_raw;
     }
-    state_ptr = get_state_ptr(usage, hub_port, false, false);
+    state_ptr = get_state_ptr(usage, 0, false);
     if (state_ptr != NULL) {
         *state_ptr = state_scaled;
     }
@@ -1924,10 +2026,83 @@ static bool passthrough_compatible(uint32_t usage, TlcClass their_class) {
            (their_class == our_class);
 }
 
+// What a device interface's state for an input is at rest, when it's added up
+// with other devices' (see input_value()).
+static int32_t input_neutral(uint32_t usage, const usage_def_t& usage_def, bool raw) {
+    if (usage_def.is_relative || (usage_def.size == 1) || usage_def.is_array) {
+        return 0;
+    }
+    if (raw && usage_def.should_be_scaled) {
+        return ((int64_t) usage_def.logical_minimum + usage_def.logical_maximum) / 2;
+    }
+    if (our_descriptor->default_value != nullptr) {
+        return our_descriptor->default_value(usage);
+    }
+    return 128;
+}
+
+static inline uint64_t interface_state_key(uint16_t interface, uint32_t usage, bool raw) {
+    return ((uint64_t) interface << 33) | (raw ? ((uint64_t) 1 << 32) : 0) | usage;
+}
+
+// Gives each device interface a state for every input of theirs that something reads
+// and adds it to the lists of everything that reads it. Called when devices are
+// plugged in or unplugged and when the config changes.
 void update_their_descriptor_derivates() {
-    std::unordered_set<int32_t*> relative_usage_set;
-    std::unordered_set<int32_t*> binary_usage_set;
     std::set<uint64_t> their_usage_ranges_set;
+    struct pending_ref_t {
+        input_list_t* list;
+        input_ref_t ref;
+        bool relative;
+        bool binary;
+    };
+    std::vector<pending_ref_t> refs;
+
+    // Inputs that are still used keep their states (and values), the rest are freed at the end.
+    std::unordered_map<uint64_t, int32_t*> old_states;
+    std::unordered_map<uint64_t, int32_t*> new_states;
+    for (auto const& [interface, report_id_usages_map] : their_used_usages) {
+        for (auto const& [report_id, usages] : report_id_usages_map) {
+            for (auto const& their : usages) {
+                if (their.usage_def.state != NULL) {
+                    old_states[interface_state_key(interface, their.usage, false)] = their.usage_def.state;
+                }
+                if (their.usage_def.raw_state != NULL) {
+                    old_states[interface_state_key(interface, their.usage, true)] = their.usage_def.raw_state;
+                }
+            }
+        }
+    }
+    for (auto const& [interface, report_id_states_map] : array_range_usages) {
+        for (auto const& [report_id, range_states] : report_id_states_map) {
+            for (auto const& range_state : range_states) {
+                old_states[interface_state_key(interface, range_state.usage, false)] = range_state.state;
+            }
+        }
+    }
+
+    auto get_state = [&](uint16_t interface, uint32_t usage, bool raw, int32_t neutral) -> int32_t* {
+        uint64_t key = interface_state_key(interface, usage, raw);
+        auto search = new_states.find(key);
+        if (search != new_states.end()) {
+            return search->second;
+        }
+        int32_t* state;
+        auto old = old_states.find(key);
+        if (old != old_states.end()) {
+            state = old->second;
+            old_states.erase(old);
+        } else {
+            state = alloc_state_slot();
+            if (state == NULL) {
+                return NULL;
+            }
+            *state = neutral;
+            *(state + PREV_STATE_OFFSET) = neutral;
+        }
+        new_states[key] = state;
+        return state;
+    };
 
     relative_usages.clear();
     their_used_usages.clear();
@@ -1939,70 +2114,47 @@ void update_their_descriptor_derivates() {
         for (auto& [report_id, usage_map] : report_id_usage_map) {
             for (auto [usage, usage_def] : usage_map) {
                 usage_def.should_be_scaled = should_scale_input(usage_def);
+                bool binary = (usage_def.size == 1) || usage_def.is_array;
                 if (usage_def.usage_maximum == 0) {
-                    int32_t* state_ptr_0 = get_state_ptr(usage, 0);
-                    int32_t* state_ptr_n = get_state_ptr(usage, hub_port);
-                    int32_t* state_ptr_raw_0 = get_state_ptr(usage, 0, false, true);
-                    int32_t* state_ptr_raw_n = get_state_ptr(usage, hub_port, false, true);
-                    int32_t* state_ptr_pt = passthrough_compatible(usage, usage_def.tlc_class)
-                                                ? get_state_ptr(usage, 0, false, false, true)
-                                                : NULL;
                     their_usage_ranges_set.insert(((uint64_t) usage << 32) | usage);
-                    if (usage_def.is_relative) {
-                        if (state_ptr_0 != NULL) {
-                            relative_usage_set.insert(state_ptr_0);
+                    input_list_t* scaled_lists[] = {
+                        find_input_list(usage, 0, false, false),
+                        find_input_list(usage, hub_port, false, false),
+                        passthrough_compatible(usage, usage_def.tlc_class) ? find_input_list(usage, 0, false, true) : NULL,
+                    };
+                    input_list_t* raw_lists[] = {
+                        find_input_list(usage, 0, true, false),
+                        find_input_list(usage, hub_port, true, false),
+                    };
+                    bool any_scaled = scaled_lists[0] || scaled_lists[1] || scaled_lists[2];
+                    bool any_raw = raw_lists[0] || raw_lists[1];
+                    // Only absolute values that we scale have a raw value that's different.
+                    // Arrays are binary (read_input() writes 0 or 1 to the state), whatever
+                    // their logical range.
+                    bool separate_raw = usage_def.should_be_scaled && !binary;
+                    int32_t scaled_neutral = input_neutral(usage, usage_def, false);
+                    int32_t raw_neutral = input_neutral(usage, usage_def, true);
+                    usage_def.state = (any_scaled || (any_raw && !separate_raw)) ? get_state(interface, usage, false, scaled_neutral) : NULL;
+                    usage_def.raw_state = (any_raw && separate_raw) ? get_state(interface, usage, true, raw_neutral) : NULL;
+                    int32_t* raw_state = separate_raw ? usage_def.raw_state : usage_def.state;
+
+                    auto add_refs = [&](input_list_t* const* lists, size_t n, int32_t* state, int32_t neutral) {
+                        if (state == NULL) {
+                            return;
                         }
-                        if (state_ptr_n != NULL) {
-                            relative_usage_set.insert(state_ptr_n);
+                        for (size_t i = 0; i < n; i++) {
+                            if (lists[i] != NULL) {
+                                refs.push_back({ lists[i], { .state = state, .neutral = neutral }, usage_def.is_relative, binary });
+                            }
                         }
-                        if (state_ptr_raw_0 != NULL) {
-                            relative_usage_set.insert(state_ptr_raw_0);
-                        }
-                        if (state_ptr_raw_n != NULL) {
-                            relative_usage_set.insert(state_ptr_raw_n);
-                        }
-                        if (state_ptr_pt != NULL) {
-                            relative_usage_set.insert(state_ptr_pt);
-                        }
+                    };
+                    add_refs(scaled_lists, 3, usage_def.state, scaled_neutral);
+                    add_refs(raw_lists, 2, raw_state, raw_neutral);
+
+                    if (usage_def.is_relative && (usage_def.state != NULL)) {
+                        relative_usages.push_back(usage_def.state);
                     }
-                    if ((usage_def.size == 1) || usage_def.is_array) {
-                        if (state_ptr_0 != NULL) {
-                            binary_usage_set.insert(state_ptr_0);
-                        }
-                        if (state_ptr_n != NULL) {
-                            binary_usage_set.insert(state_ptr_n);
-                        }
-                        if (state_ptr_raw_0 != NULL) {
-                            binary_usage_set.insert(state_ptr_raw_0);
-                        }
-                        if (state_ptr_raw_n != NULL) {
-                            binary_usage_set.insert(state_ptr_raw_n);
-                        }
-                        if (state_ptr_pt != NULL) {
-                            binary_usage_set.insert(state_ptr_pt);
-                        }
-                    }
-                    if ((state_ptr_0 != NULL) || (state_ptr_n != NULL)) {
-                        usage_def.input_state_0 = state_ptr_0;
-                        usage_def.input_state_n = state_ptr_n;
-                        their_used_usages[interface][report_id].push_back((usage_usage_def_t){
-                            .usage = usage,
-                            .usage_def = usage_def,
-                        });
-                    }
-                    if (state_ptr_pt != NULL) {
-                        // behaves like the port 0 slot
-                        usage_def.input_state_0 = state_ptr_pt;
-                        usage_def.input_state_n = NULL;
-                        their_used_usages[interface][report_id].push_back((usage_usage_def_t){
-                            .usage = usage,
-                            .usage_def = usage_def,
-                        });
-                    }
-                    if ((state_ptr_raw_0 != NULL) || (state_ptr_raw_n != NULL)) {
-                        usage_def.input_state_0 = state_ptr_raw_0;
-                        usage_def.input_state_n = state_ptr_raw_n;
-                        usage_def.should_be_scaled = false;
+                    if ((usage_def.state != NULL) || (usage_def.raw_state != NULL)) {
                         their_used_usages[interface][report_id].push_back((usage_usage_def_t){
                             .usage = usage,
                             .usage_def = usage_def,
@@ -2014,45 +2166,28 @@ void update_their_descriptor_derivates() {
                 } else {  // usage_maximum != 0, array range usage
                     their_usage_ranges_set.insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
                     bool any_used = false;
-
-                    // Read into passthrough slots only if all of them in this range are compatible.
-                    // (A range with mixed compatibility would need our descriptor to have
-                    // these usages in both mouse and gamepad collections.)
-                    bool any_pt = false;
-                    bool all_pt_compatible = true;
                     for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
-                        if (get_state_ptr(actual_usage, 0, false, false, true) != NULL) {
-                            any_pt = true;
-                            if (!passthrough_compatible(actual_usage, usage_def.tlc_class)) {
-                                all_pt_compatible = false;
-                                break;
+                        input_list_t* lists[] = {
+                            find_input_list(actual_usage, 0, false, false),
+                            find_input_list(actual_usage, hub_port, false, false),
+                            passthrough_compatible(actual_usage, usage_def.tlc_class) ? find_input_list(actual_usage, 0, false, true) : NULL,
+                            find_input_list(actual_usage, 0, true, false),
+                            find_input_list(actual_usage, hub_port, true, false),
+                        };
+                        int32_t* state = NULL;
+                        for (input_list_t* list : lists) {
+                            if (list == NULL) {
+                                continue;
                             }
-                        }
-                    }
-                    usage_def.range_passthrough = any_pt && all_pt_compatible;
-                    if (usage_def.range_passthrough) {
-                        any_used = true;
-                        for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
-                            int32_t* state_ptr_pt = get_state_ptr(actual_usage, 0, false, false, true);
-                            if (state_ptr_pt != NULL) {
-                                array_range_usages[interface][report_id].push_back(state_ptr_pt);
-                                binary_usage_set.insert(state_ptr_pt);
+                            if (state == NULL) {
+                                state = get_state(interface, actual_usage, false, 0);
+                                if (state == NULL) {
+                                    break;
+                                }
+                                array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = state });
+                                any_used = true;
                             }
-                        }
-                    }
-
-                    for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
-                        int32_t* state_ptr_0 = get_state_ptr(actual_usage, 0);
-                        int32_t* state_ptr_n = get_state_ptr(actual_usage, hub_port);
-                        if (state_ptr_0 != NULL) {
-                            any_used = true;
-                            array_range_usages[interface][report_id].push_back(state_ptr_0);
-                            binary_usage_set.insert(state_ptr_0);
-                        }
-                        if (state_ptr_n != NULL) {
-                            any_used = true;
-                            array_range_usages[interface][report_id].push_back(state_ptr_n);
-                            binary_usage_set.insert(state_ptr_n);
+                            refs.push_back({ list, { .state = state, .neutral = 0 }, false, true });
                         }
                         if (actual_usage == ROLLOVER_USAGE) {
                             rollover_usages[interface][report_id].push_back((usage_def_t){
@@ -2075,9 +2210,83 @@ void update_their_descriptor_derivates() {
         }
     }
 
-    for (int32_t* ptr : relative_usage_set) {
-        relative_usages.push_back(ptr);
+    for (auto const& [key, state] : old_states) {
+        free_state_slot(state);
     }
+
+    // Our own inputs keep their single state.
+    for (auto& [key, list] : input_lists) {
+        if (is_own_input(key) && (list.count == 1)) {
+            refs.push_back({ &list, input_refs[list.offset], false, false });
+        }
+    }
+
+    // MIDI devices' states (we only have the ones whose inputs have arrived, see set_midi_input_state()).
+    for (auto const& [key, state] : midi_states) {
+        uint32_t usage = key & 0xFFFFFFFF;
+        bool raw = (key >> 32) & 1;
+        uint8_t hub_port = (key >> 33) & 0xFF;
+        input_list_t* lists[] = {
+            find_input_list(usage, 0, raw, false),
+            (hub_port != HUB_PORT_NONE) ? find_input_list(usage, hub_port, raw, false) : NULL,
+        };
+        for (input_list_t* list : lists) {
+            if (list != NULL) {
+                refs.push_back({ list, { .state = state, .neutral = 0 }, false, false });
+            }
+        }
+    }
+
+    for (auto& [interface, report_id_states_map] : array_range_usages) {
+        for (auto& [report_id, range_states] : report_id_states_map) {
+            std::sort(range_states.begin(), range_states.end(),
+                [](const range_state_t& a, const range_state_t& b) { return a.usage < b.usage; });
+            range_states.erase(std::unique(range_states.begin(), range_states.end(),
+                                   [](const range_state_t& a, const range_state_t& b) { return a.usage == b.usage; }),
+                range_states.end());
+        }
+    }
+
+    // An interface can have the same input more than once (in different reports,
+    // or as an array and not), it still only has one state for it.
+    auto ref_less = [](const pending_ref_t& a, const pending_ref_t& b) {
+        return (a.list != b.list) ? (a.list < b.list) : (a.ref.state < b.ref.state);
+    };
+    std::sort(refs.begin(), refs.end(), ref_less);
+    refs.erase(std::unique(refs.begin(), refs.end(), [](const pending_ref_t& a, const pending_ref_t& b) {
+        return (a.list == b.list) && (a.ref.state == b.ref.state);
+    }),
+        refs.end());
+
+    for (auto& [key, list] : input_lists) {
+        list.offset = 0;
+        list.count = 0;
+    }
+    std::vector<input_ref_t> new_refs;
+    new_refs.reserve(refs.size());
+    for (auto const& pending : refs) {
+        if (pending.list->count == 0) {
+            pending.list->offset = new_refs.size();
+        }
+        new_refs.push_back(pending.ref);
+        pending.list->count++;
+    }
+    input_refs.swap(new_refs);
+
+    std::sort(relative_usages.begin(), relative_usages.end());
+    relative_usages.erase(std::unique(relative_usages.begin(), relative_usages.end()), relative_usages.end());
+
+    // What kind of inputs feed a list (refs is sorted by list).
+    auto list_kind = [&refs](const input_list_t* list, bool& relative, bool& binary) {
+        relative = false;
+        binary = false;
+        auto it = std::lower_bound(refs.begin(), refs.end(), list,
+            [](const pending_ref_t& a, const input_list_t* list) { return a.list < list; });
+        for (; (it != refs.end()) && (it->list == list); it++) {
+            relative |= it->relative;
+            binary |= it->binary;
+        }
+    };
 
     their_usages_rle.clear();
     rlencode(their_usage_ranges_set, their_usages_rle);
@@ -2090,8 +2299,11 @@ void update_their_descriptor_derivates() {
                 map_source.is_binary = true;
                 continue;
             }
-            map_source.is_relative = relative_usage_set.count(map_source.input_state) > 0;
-            map_source.is_binary = ((binary_usage_set.count(map_source.input_state) > 0) &&
+            bool relative;
+            bool binary;
+            list_kind(map_source.input, relative, binary);
+            map_source.is_relative = relative;
+            map_source.is_binary = (binary &&
                                        (map_source.usage != H_SCROLL_USAGE) &&
                                        !((map_source.usage >= 0x00010030) && (map_source.usage <= 0x00010039))) ||
                                    ((map_source.usage & 0xFFFF0000) == GPIO_USAGE_PAGE);

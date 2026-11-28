@@ -64,10 +64,9 @@ struct usage_def_t {
     uint32_t index = 0;      // for arrays
     uint32_t count = 0;      // for arrays
     uint32_t usage_maximum;  // effective, for arrays/usage ranges
-    int32_t* input_state_0 = NULL;
-    int32_t* input_state_n = NULL;
+    int32_t* state = NULL;      // this interface's state for the input, scaled
+    int32_t* raw_state = NULL;  // and its raw value, if that's different
     uint16_t index_mask = 0;
-    bool range_passthrough = false;  // for array ranges: read into passthrough slots too
 };
 
 struct usage_usage_def_t {
@@ -133,10 +132,24 @@ enum class Op : int8_t {
     DEADZONE2 = 54,
 };
 
+// A device interface's state for one input, and the value it has at rest.
+struct input_ref_t {
+    int32_t* state;
+    int32_t neutral;
+};
+
+// What something reads as an input: the states of all device interfaces that have
+// it, or for inputs that don't come from devices (expressions, registers, GPIO, ADC,
+// tap/hold/sticky states) a single state of our own. offset/count into input_refs.
+struct input_list_t {
+    uint16_t offset = 0;
+    uint16_t count = 0;
+};
+
 struct expr_elem_t {
     Op op;
     uint32_t val = 0;
-    int32_t* state_ptr = NULL;
+    const input_list_t* input = NULL;
 };
 
 struct map_source_t {
@@ -152,7 +165,7 @@ struct map_source_t {
     uint8_t layer_mask = 1;
     // What the mapping reads: the input itself, its tap or hold state,
     // or for sticky mappings the sticky state (one bit per layer).
-    int32_t* input_state;
+    const input_list_t* input;
     int32_t accumulated_scroll;
     uint64_t last_scroll_timestamp;  // XXX we can make this 32 or less bits
 };
@@ -179,7 +192,7 @@ struct reverse_mapping_t {
 // input at the start of each frame (tap is 1 for one frame when the input
 // is released within the threshold, hold is 1 while it's held past it).
 struct tap_hold_usage_t {
-    int32_t* input_state;
+    const input_list_t* input;
     int32_t* tap_state;
     int32_t* hold_state;
     int32_t* tap_or_hold_state;
@@ -189,14 +202,14 @@ struct tap_hold_usage_t {
 // Toggles the sticky state's bits for the active layers when the trigger
 // (the input, or its tap or hold state) is pressed.
 struct sticky_usage_t {
-    int32_t* trigger_state;
+    const input_list_t* trigger;
     int32_t* sticky_state;
     uint8_t layer_mask;
 };
 
 // Turns a sticky layer back off when its trigger is pressed while that layer is active.
 struct sticky_layer_reset_t {
-    int32_t* trigger_state;
+    const input_list_t* trigger;
     int32_t* sticky_state;
     uint8_t layer_mask;
     uint8_t layer;
