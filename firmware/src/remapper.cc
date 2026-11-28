@@ -1437,6 +1437,9 @@ void process_mapping(bool auto_repeat) {
                             value = input_value(map_source.input);
                             if (map_source.is_binary) {
                                 value = !!value;
+                            } else {
+                                // A stick at rest doesn't move the mouse.
+                                value -= map_source.input->neutral;
                             }
                             value *= map_source.scaling;
                             if (map_source.value_x1000) {
@@ -1479,7 +1482,11 @@ void process_mapping(bool auto_repeat) {
                                     candidate = !!candidate;
                                 }
                                 if ((candidate != 0) || !map_source.is_binary) {
-                                    candidate = (int64_t) candidate * map_source.scaling / 1000;
+                                    // A button gives the scaling as its value when it's pressed. For other inputs
+                                    // the scaling applies to how far they are from neutral, so that for a
+                                    // stick it changes the sensitivity (and a negative one inverts it).
+                                    int32_t neutral = map_source.is_binary ? 0 : map_source.input->neutral;
+                                    candidate = (int64_t) (candidate - neutral) * map_source.scaling / 1000 + neutral;
                                     if (map_source.value_x1000) {
                                         candidate /= 1000;
                                     }
