@@ -23,6 +23,7 @@
 #include <zephyr/usb/usbd.h>
 
 #include "config.h"
+#include "config_pb.h"
 #include "descriptor_parser.h"
 #include "globals.h"
 #include "our_descriptor.h"
@@ -853,7 +854,7 @@ static int get_report_cb(const struct device* dev, const uint8_t type, const uin
     LOG_INF("report_id=%d, report_type=%d, len=%d", id, type, len);
 
     // data is only as big as the host asked for
-    uint8_t buf[CONFIG_SIZE + 1];
+    uint8_t buf[CONFIG_REPORT_SIZE + 1];
     uint16_t buf_len = 0;
 
     buf[0] = id;
@@ -862,8 +863,8 @@ static int get_report_cb(const struct device* dev, const uint8_t type, const uin
     } else if (dev == hid_dev1) {
         k_mutex_lock(&get_report_mutex, K_FOREVER);
         if (get_report_response_ready) {
-            memcpy(buf + 1, get_report_buf, CONFIG_SIZE);
-            buf_len = CONFIG_SIZE;
+            memcpy(buf + 1, get_report_buf, CONFIG_REPORT_SIZE);
+            buf_len = CONFIG_REPORT_SIZE;
         } else {
             LOG_INF("response not ready");
             buf_len = 0;
@@ -1020,7 +1021,10 @@ static void usbd_msg_cb(struct usbd_context* const ctx, const struct usbd_msg* m
 }
 
 static void descriptor_init() {
-    our_descriptor = &our_descriptors[our_descriptor_number];
+    if ((our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) && !activate_custom_descriptor()) {
+        our_descriptor_number = 0;
+    }
+    our_descriptor = get_our_descriptor(our_descriptor_number);
     if ((our_descriptor->vid != 0) && (our_descriptor->pid != 0)) {
         CHK(usbd_device_set_vid(&usbd, our_descriptor->vid));
         CHK(usbd_device_set_pid(&usbd, our_descriptor->pid));
@@ -1094,16 +1098,21 @@ static void bt_init() {
     CHK(bt_enable(NULL));
 }
 
+// The config from before the protobuf config, if there is one. It's only
+// read at boot, to import it when there's no protobuf config yet.
+static uint8_t* legacy_config = nullptr;
+
 static int remapper_settings_set(const char* name, size_t len, settings_read_cb read_cb, void* cb_arg) {
     LOG_INF("len=%d", len);
-
-    static uint8_t buffer[PERSISTED_CONFIG_SIZE];
 
     if (len != PERSISTED_CONFIG_SIZE) {
         return -EINVAL;
     }
 
-    int bytes_read = read_cb(cb_arg, buffer, len);
+    if (legacy_config == nullptr) {
+        legacy_config = new uint8_t[PERSISTED_CONFIG_SIZE];
+    }
+    int bytes_read = read_cb(cb_arg, legacy_config, len);
 
     if (bytes_read < 0) {
         return bytes_read;
@@ -1112,10 +1121,6 @@ static int remapper_settings_set(const char* name, size_t len, settings_read_cb 
     if (bytes_read != PERSISTED_CONFIG_SIZE) {
         return -EINVAL;
     }
-
-    //    LOG_HEXDUMP_DBG(buffer, len, "");
-
-    load_config(buffer);
 
     return 0;
 }
@@ -1195,9 +1200,14 @@ void queue_get_feature_report(uint16_t interface, uint8_t report_id, uint8_t len
 void set_gpio_inout_masks(uint32_t in_mask, uint32_t out_mask) {
 }
 
-int main() {
-    LOG_INF("HID Remapper Bluetooth");
+uint32_t get_gpio_valid_pins_mask() {
+    return 0;
+}
 
+// These aren't inlined into main(), so that what they have on the stack is
+// gone when the config is decoded (which takes most of the 2 KB main stack)
+// and when the main loop runs.
+static __attribute__((noinline)) void init_before_config() {
     my_mutexes_init();
     button_init();
     leds_init();
@@ -1205,16 +1215,31 @@ int main() {
     CHK(settings_subsys_init());
     CHK(settings_register(&our_settings_handlers));
     settings_load();
+}
+
+static __attribute__((noinline)) void init_after_config() {
     descriptor_init();
     usb_init();
     scan_init();
     parse_our_descriptor();
     set_mapping_from_config();
+}
+
+int main() {
+    LOG_INF("HID Remapper Bluetooth");
+
+    init_before_config();
+    config_pb_init(legacy_config);
+    delete[] legacy_config;
+    legacy_config = nullptr;
+    init_after_config();
 
     k_work_reschedule(&scan_start_work, K_MSEC(SCAN_DELAY_MS));
 
-    struct report_type incoming_report;
-    struct descriptor_type incoming_descriptor;
+    // Static, so that what main() calls has the stack to itself
+    // (decoding a config takes most of it).
+    static struct report_type incoming_report;
+    static struct descriptor_type incoming_descriptor;
     struct disconnected_type disconnected_item;
     static struct set_report_type set_report_item;
     static uint8_t get_report_tmp_buf[64];
@@ -1287,7 +1312,7 @@ int main() {
 
         if (need_to_persist_config) {
             int64_t t0 = k_uptime_get();
-            persist_config_return_code = persist_config();
+            persist_config_return_code = persist_config_pb();
             LOG_INF("persist_config took %lld ms\n", k_uptime_get() - t0);
             need_to_persist_config = false;
             get_report_response_pending = true;

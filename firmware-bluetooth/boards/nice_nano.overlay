@@ -36,3 +36,18 @@
 	status = "okay";
 	current-speed = <921600>;
 };
+
+/* The protobuf config's two 16 KB slots (see config_pb.cc), taken from
+ * the end of the application partition. */
+&code_partition {
+	reg = <0x26000 0xbe000>;
+};
+
+&flash0 {
+	partitions {
+		remapper_config_partition: partition@e4000 {
+			label = "remapper-config";
+			reg = <0xe4000 0x8000>;
+		};
+	};
+};

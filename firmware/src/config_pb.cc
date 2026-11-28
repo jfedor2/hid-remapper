@@ -1,6 +1,7 @@
 #include "config_pb.h"
 
 #include <cstdio>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -17,9 +18,17 @@
 #include "platform.h"
 #include "remapper.h"
 
+#define CONFIG_SLOT_SIZE (16 * 1024)
+#ifdef __ZEPHYR__
+// The board overlays have a partition for the two slots.
+#include <zephyr/devicetree.h>
+#define CONFIG_SLOT_A_OFFSET DT_REG_ADDR(DT_NODELABEL(remapper_config_partition))
+#define CONFIG_SLOT_B_OFFSET (CONFIG_SLOT_A_OFFSET + CONFIG_SLOT_SIZE)
+static_assert(DT_REG_SIZE(DT_NODELABEL(remapper_config_partition)) == 2 * CONFIG_SLOT_SIZE);
+#else
 #define CONFIG_SLOT_A_OFFSET (960 * 1024)
 #define CONFIG_SLOT_B_OFFSET (976 * 1024)
-#define CONFIG_SLOT_SIZE (16 * 1024)
+#endif
 #define CONFIG_SLOT_MAGIC 0x31435248  // 'HRC1'
 
 static SlotPair slots(CONFIG_SLOT_A_OFFSET, CONFIG_SLOT_B_OFFSET, CONFIG_SLOT_SIZE, CONFIG_SLOT_MAGIC);
@@ -298,10 +307,17 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
     return ApplyConfigResult::OK;
 }
 
+// Back to its defaults, constructed in place: a temporary staged_config_t
+// would take a big part of the stack (the Bluetooth version's is 2 KB).
+static void reset_staged(staged_config_t& staged) {
+    staged.~staged_config_t();
+    new (&staged) staged_config_t();
+}
+
 ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
     // Static because it's big-ish and would otherwise live on the stack.
     static staged_config_t staged;
-    staged = staged_config_t();
+    reset_staged(staged);
 
     ApplyConfigResult result = decode_config(data, len, staged);
     if (result != ApplyConfigResult::OK) {
@@ -349,7 +365,7 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     }
 
     // Free the old config.
-    staged = staged_config_t();
+    reset_staged(staged);
 
     return ApplyConfigResult::OK;
 }
@@ -635,7 +651,7 @@ void config_pb_init(const uint8_t* legacy_config) {
         return;
     }
 
-    if (load_config(legacy_config)) {
+    if ((legacy_config != nullptr) && load_config(legacy_config)) {
         printf("config: importing legacy config\n");
         PersistConfigReturnCode ret = persist_config_pb();
         if (ret != PersistConfigReturnCode::SUCCESS) {

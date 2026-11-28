@@ -4,7 +4,11 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef __ZEPHYR__
+#include <zephyr/sys/reboot.h>
+#else
 #include <hardware/watchdog.h>
+#endif
 #include <pb_encode.h>
 
 #include "config.pb.h"
@@ -147,7 +151,11 @@ static bool encode_device_info(uint32_t* length) {
     bool truncated = false;
 
     info.compat_version = COMPAT_VERSION;
-#if PICO_RP2350
+#if defined(CONFIG_SOC_SERIES_NRF54L) || defined(CONFIG_SOC_SERIES_NRF54LX)
+    info.platform = hid_remapper_Platform_PLATFORM_NRF54L;
+#elif defined(CONFIG_SOC_NRF52840)
+    info.platform = hid_remapper_Platform_PLATFORM_NRF52840;
+#elif PICO_RP2350
     info.platform = hid_remapper_Platform_PLATFORM_RP2350;
 #else
     info.platform = hid_remapper_Platform_PLATFORM_RP2040;
@@ -373,8 +381,13 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
             return true;
 
         case ConfigCommand::REBOOT:
+#ifdef __ZEPHYR__
+            // The request was answered before it got to us.
+            sys_reboot(SYS_REBOOT_COLD);
+#else
             // after a moment, so the host gets to finish the request
             watchdog_reboot(0, 0, 100);
+#endif
             return true;
 
         default:

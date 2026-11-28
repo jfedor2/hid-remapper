@@ -1,3 +1,18 @@
 &uart20 {
 	current-speed = <921600>;
 };
+
+/* The protobuf config's two 16 KB slots (see config_pb.cc), taken from
+ * the end of the second image partition, which only MCUboot would use. */
+&slot1_partition {
+	reg = <0x102000 0xea000>;
+};
+
+&cpuapp_rram {
+	partitions {
+		remapper_config_partition: partition@1ec000 {
+			label = "remapper-config";
+			reg = <0x1ec000 0x8000>;
+		};
+	};
+};

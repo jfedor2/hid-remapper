@@ -191,6 +191,7 @@ enum Platform {
     PLATFORM_RP2040 = 1;
     PLATFORM_RP2350 = 2;
     PLATFORM_NRF52840 = 3;
+    PLATFORM_NRF54L = 4;
 }
 
 enum Variant {

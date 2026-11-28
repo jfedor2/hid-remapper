@@ -9,8 +9,8 @@
 // Protobuf config (proto/config.proto) stored in A/B flash slots.
 
 // Loads the config at boot. If neither slot has one, imports the legacy
-// config (if valid) and writes it to a slot. The legacy location itself is
-// never written.
+// config (if there is one and it's valid) and writes it to a slot. The
+// legacy location itself is never written.
 void config_pb_init(const uint8_t* legacy_config);
 
 // Encodes the current config into the next slot and persists it.

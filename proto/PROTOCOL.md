@@ -47,7 +47,7 @@ All values are little-endian. Action commands have no response.
 
 ## Custom descriptor
 
-`Config.our_descriptor_number` 6 ("Custom") makes HID Remapper present `Config.custom_descriptor` as its report descriptor, optionally with `custom_vendor_id`/`custom_product_id`, on RP2040/RP2350. Like any change of the emulated device type, it takes effect at the next boot; until then, reports aren't sent if the config asks for a different descriptor than the one the host enumerated.
+`Config.our_descriptor_number` 6 ("Custom") makes HID Remapper present `Config.custom_descriptor` as its report descriptor, optionally with `custom_vendor_id`/`custom_product_id`. Like any change of the emulated device type, it takes effect at the next boot; until then, reports aren't sent if the config asks for a different descriptor than the one the host enumerated.
 
 User-defined descriptors go through `validate_custom_descriptor()` before anything else parses them, because the descriptor parser and the code that uses its output trust their input more than they should: at most 1024 bytes, no long items, Report Size ≤ 32 bits, Report Count ≤ 1024, usage ranges ≤ 4096 usages, report IDs 1–255 and either on all reports or none, at least one input report, and every input report at most 64 bytes including the report ID. A commit selecting an invalid descriptor fails with DECODE_ERROR; a custom descriptor that isn't selected is stored without checking. Output and feature reports from the host go to the connected devices' output usages, like the keyboard LEDs.
 
@@ -125,3 +125,14 @@ Nothing else is needed to keep an applied-but-not-persisted config from loading 
 - **At boot:** overrides are loaded before anything uses the pins (the GPIO mask, `board_init()`, PIO-USB). Overrides whose `board` doesn't match the running build, or that don't validate, are ignored but not erased, so flashing the original build back restores them. Pins the overrides free up become available for GPIO mappings.
 - **Reset:** writing an empty `HardwareConfig` (length 0) removes all overrides.
 - **Recovery:** bad pins can't lock the user out. The config interface is on the native USB port, which no override touches, and BOOTSEL always works. The hardware page says so in its warning.
+
+## Bluetooth build (nRF, Zephyr)
+
+The same code as on RP2040/RP2350: the A/B slots of `config_storage.cc`, with platform hooks in `firmware-bluetooth/src/storage_nrf.cc` that use Zephyr's flash API. Flash (RRAM on the nRF54L) is memory mapped, so the slots are read in place and there's no config buffer in RAM here either.
+
+- **Where:** a 32 KB `remapper_config_partition` in each board's overlay, for the two 16 KB slots. On the nRF52840 boards it's taken from the end of the application partition (0xe4000 … 0xec000, just below the settings partition), on the nRF54LM20 DK from the end of the second image partition, which only MCUboot would use. The settings partition (bonds, and the legacy config) isn't touched.
+- **Legacy config:** it's read from settings (`remapper/config`) at boot, but only to import it when neither slot has a config. It's never written.
+- **Flash writes** happen in the main loop, where the config commands are handled. With the SoftDevice Controller running, Zephyr's flash driver fits them in between radio activity (`SOC_FLASH_NRF_RADIO_SYNC_MPSL`).
+- **Stack:** the main thread's stack is 2 KB, and decoding a config takes most of it, so `main()` keeps its own frame small (see the comments there).
+- **nanopb:** the build uses the nanopb that comes with the nRF Connect SDK. The generator in `firmware/nanopb` doesn't work with the Python protobuf module in the Zephyr CI image.
+- **Not here:** `HardwareConfig` (pin overrides) and GPIO.
