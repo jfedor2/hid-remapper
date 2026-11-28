@@ -37,6 +37,7 @@ const STATUS_MESSAGES = {
     9: 'nothing to persist',
     10: 'flash not writable',
     11: 'bad command',
+    12: 'the configuration is from a newer version of HID Remapper than the firmware on the device, update the firmware',
 };
 
 // DeviceInfo.compat_version values these pages work with.

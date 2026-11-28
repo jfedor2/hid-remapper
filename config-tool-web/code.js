@@ -7,8 +7,9 @@ import { BLOB_CONFIG, BLOB_DEVICE_INFO, READ_BEGIN, SUPPORTED_COMPAT_VERSION, sl
 const REPORT_ID_CONFIG = 100;
 const REPORT_ID_MONITOR = 101;
 const CONFIG_SIZE = 32;
-// Version of the JSON config file format (and of the legacy config protocol).
-const CONFIG_VERSION = 18;
+// Version of the JSON config file format, of the legacy config protocol and the
+// Config message's config_version.
+const CONFIG_VERSION = 19;
 const VENDOR_ID = 0xCAFE;
 const PRODUCT_ID = 0xBAF2;
 const DEFAULT_UNMAPPED_PASSTHROUGH_LAYER_MASK = 0xFF;
@@ -342,6 +343,9 @@ function optional_field(message, field, default_value) {
 
 // Config message -> the config object the UI and JSON files use.
 function config_from_pb(c, pb) {
+    if (optional_field(c, 'config_version', 19) > CONFIG_VERSION) {
+        throw new Error('The configuration on the device is from a newer version of HID Remapper. Use a newer version of the configuration tool.');
+    }
     const push = pb.ExprOp.values.PUSH;
     const push_usage = pb.ExprOp.values.PUSH_USAGE;
 
@@ -415,6 +419,7 @@ function config_from_pb(c, pb) {
 // The config object the UI and JSON files use -> Config message properties.
 function config_to_pb(cfg) {
     return {
+        'config_version': CONFIG_VERSION,
         'mappings': cfg['mappings'].map((m) => {
             let mapping = {
                 'source_usage': parseInt(m['source_usage'], 16) >>> 0,

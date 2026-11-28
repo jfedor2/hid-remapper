@@ -37,6 +37,7 @@ enum class Status : uint8_t {
     NOTHING_TO_PERSIST = 9,
     NOT_WRITABLE = 10,
     BAD_COMMAND = 11,
+    NEWER_VERSION = 12,
 };
 
 #define RESPONSE_DATA_SIZE (CONFIG_REPORT_SIZE - 4)
@@ -265,7 +266,7 @@ static void read_begin(BlobId blob) {
 // possible after an unpersisted commit): go back to the persisted config.
 static void reload_running_config() {
     SlotPair& slots = config_slots();
-    if (!apply_config_pb(slots.running_data(), slots.running_length(), false)) {
+    if (apply_config_pb(slots.running_data(), slots.running_length(), false) != ApplyConfigResult::OK) {
         apply_config_pb(nullptr, 0, false);  // defaults
     }
     config_updated = true;
@@ -310,8 +311,9 @@ static void write_commit(uint32_t crc, uint8_t flags) {
         return;
     }
 
-    if (!apply_config_pb(slots.written_data(), slots.written_length(), false)) {
-        status = Status::DECODE_ERROR;
+    ApplyConfigResult result = apply_config_pb(slots.written_data(), slots.written_length(), false);
+    if (result != ApplyConfigResult::OK) {
+        status = (result == ApplyConfigResult::NEWER_VERSION) ? Status::NEWER_VERSION : Status::DECODE_ERROR;
         if (slots.abort()) {
             reload_running_config();
         }

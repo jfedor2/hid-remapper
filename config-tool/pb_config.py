@@ -60,6 +60,7 @@ STATUS = {
     9: "NOTHING_TO_PERSIST",
     10: "NOT_WRITABLE",
     11: "BAD_COMMAND",
+    12: "NEWER_VERSION",
 }
 STATUS_OK = 1
 

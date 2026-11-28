@@ -42,6 +42,11 @@ message Config {
     bytes custom_descriptor = 15;
     optional uint32 custom_vendor_id = 16;  // absent or 0: HID Remapper's own
     optional uint32 custom_product_id = 17;
+
+    // Bumped when what existing fields mean changes, so that firmware and tools
+    // can convert older configs. Firmware doesn't load a config with a higher
+    // version than it knows. Absent = 19, the first.
+    optional uint32 config_version = 18;
 }
 
 message Mapping {

@@ -16,10 +16,19 @@ void config_pb_init(const uint8_t* legacy_config);
 // Encodes the current config into the next slot and persists it.
 PersistConfigReturnCode persist_config_pb();
 
+// Config.config_version this firmware writes, and the highest one it loads.
+#define CONFIG_PB_VERSION 19
+
+enum class ApplyConfigResult : uint8_t {
+    OK,
+    INVALID,        // doesn't decode or doesn't validate
+    NEWER_VERSION,  // config_version is higher than CONFIG_PB_VERSION
+};
+
 // Decodes a config and, if it's valid, makes it the current one. Settings
-// absent from the message get their defaults. Returns false (leaving the
-// current config untouched) if it doesn't decode or doesn't validate.
-bool apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot);
+// absent from the message get their defaults. Anything but OK leaves the
+// current config untouched.
+ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot);
 
 SlotPair& config_slots();
 

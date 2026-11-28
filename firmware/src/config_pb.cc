@@ -208,7 +208,7 @@ static bool decode_bytes(pb_istream_t* stream, const pb_field_t* field, void** a
     return pb_read(stream, bytes->data(), bytes->size());
 }
 
-static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& staged) {
+static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged_config_t& staged) {
     hid_remapper_Config c = hid_remapper_Config_init_zero;
     c.mappings.funcs.decode = decode_mapping;
     c.mappings.arg = &staged;
@@ -224,12 +224,16 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     pb_istream_t stream = pb_istream_from_buffer(data, len);
     if (!pb_decode(&stream, hid_remapper_Config_fields, &c)) {
         printf("config: decode failed: %s\n", PB_GET_ERROR(&stream));
-        return false;
+        return ApplyConfigResult::INVALID;
+    }
+    if (c.has_config_version && (c.config_version > CONFIG_PB_VERSION)) {
+        printf("config: version %u is newer than this firmware's (%u)\n", (unsigned) c.config_version, CONFIG_PB_VERSION);
+        return ApplyConfigResult::NEWER_VERSION;
     }
 
     if (c.has_unmapped_passthrough_layer_mask) {
         if (c.unmapped_passthrough_layer_mask > 0xFF) {
-            return false;
+            return ApplyConfigResult::INVALID;
         }
         staged.unmapped_passthrough_layer_mask = c.unmapped_passthrough_layer_mask;
     }
@@ -241,13 +245,13 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     }
     if (c.has_gpio_debounce_time_ms) {
         if (c.gpio_debounce_time_ms > 0xFF) {
-            return false;
+            return ApplyConfigResult::INVALID;
         }
         staged.gpio_debounce_time = c.gpio_debounce_time_ms * 1000;
     }
     if (c.has_interval_override) {
         if (c.interval_override > 0xFF) {
-            return false;
+            return ApplyConfigResult::INVALID;
         }
         staged.interval_override = c.interval_override;
     }
@@ -258,7 +262,7 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     }
     if (c.has_macro_entry_duration) {
         if (c.macro_entry_duration > 0xFF) {
-            return false;
+            return ApplyConfigResult::INVALID;
         }
         staged.macro_entry_duration = c.macro_entry_duration;
     }
@@ -273,13 +277,13 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     }
     if (c.has_custom_vendor_id) {
         if (c.custom_vendor_id > 0xFFFF) {
-            return false;
+            return ApplyConfigResult::INVALID;
         }
         staged.custom_vendor_id = c.custom_vendor_id;
     }
     if (c.has_custom_product_id) {
         if (c.custom_product_id > 0xFFFF) {
-            return false;
+            return ApplyConfigResult::INVALID;
         }
         staged.custom_product_id = c.custom_product_id;
     }
@@ -288,19 +292,20 @@ static bool decode_config(const uint8_t* data, uint32_t len, staged_config_t& st
     if ((staged.our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) &&
         !validate_custom_descriptor(staged.custom_descriptor.data(), staged.custom_descriptor.size())) {
         printf("config: custom descriptor doesn't validate\n");
-        return false;
+        return ApplyConfigResult::INVALID;
     }
 
-    return true;
+    return ApplyConfigResult::OK;
 }
 
-bool apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
+ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
     // Static because it's big-ish and would otherwise live on the stack.
     static staged_config_t staged;
     staged = staged_config_t();
 
-    if (!decode_config(data, len, staged)) {
-        return false;
+    ApplyConfigResult result = decode_config(data, len, staged);
+    if (result != ApplyConfigResult::OK) {
+        return result;
     }
 
     config_mappings.swap(staged.mappings);
@@ -346,7 +351,7 @@ bool apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
     // Free the old config.
     staged = staged_config_t();
 
-    return true;
+    return ApplyConfigResult::OK;
 }
 
 // Encoding (from the current config)
@@ -519,6 +524,8 @@ static void fill_config_message(hid_remapper_Config* c) {
     c->macros.funcs.encode = encode_macros;
     c->expressions.funcs.encode = encode_expressions;
     c->quirks.funcs.encode = encode_quirks;
+    c->has_config_version = true;
+    c->config_version = CONFIG_PB_VERSION;
 
     // Settings are written even when they're at their defaults, so that a
     // future change of a default doesn't change an existing config.
@@ -620,8 +627,10 @@ void config_pb_init(const uint8_t* legacy_config) {
     slots.init();
 
     if (slots.has_persisted()) {
-        if (!apply_config_pb(slots.running_data(), slots.running_length(), true)) {
-            printf("config: stored config doesn't decode, using defaults\n");
+        // A config from newer firmware is left in flash as it is, unless the
+        // user writes another one.
+        if (apply_config_pb(slots.running_data(), slots.running_length(), true) != ApplyConfigResult::OK) {
+            printf("config: stored config can't be loaded, using defaults\n");
         }
         return;
     }
