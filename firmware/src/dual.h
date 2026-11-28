@@ -27,7 +27,7 @@ struct __attribute__((packed)) device_connected_t {
     uint16_t pid;
     uint8_t dev_addr;
     uint8_t interface;
-    uint8_t hub_port;
+    uint16_t port;  // port_path()
     uint8_t itf_num;
     uint8_t report_descriptor[0];
 };
@@ -112,7 +112,7 @@ struct __attribute__((packed)) midi_connected_t {
     uint16_t vid;
     uint16_t pid;
     uint8_t dev_addr;
-    uint8_t hub_port;
+    uint16_t port;  // port_path()
 };
 
 struct __attribute__((packed)) midi_disconnected_t {

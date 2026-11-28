@@ -31,14 +31,26 @@ bool persisted_version_ok(const uint8_t* buffer) {
     return (version >= 3) && (version <= CONFIG_VERSION);
 }
 
-static mapping_config11_t mapping_config_10_to_11(mapping_config10_t mapping) {
-    return (mapping_config11_t){
+static mapping_config_t mapping_config_10_to_11(mapping_config10_t mapping) {
+    return (mapping_config_t){
         .target_usage = mapping.target_usage,
         .source_usage = mapping.source_usage,
         .scaling = mapping.scaling,
         .layer_mask = mapping.layer_mask,
         .flags = mapping.flags,
-        .hub_ports = 0,
+    };
+}
+
+// Older configs have a hub port number for the source and target.
+static mapping_config_t mapping_from_legacy(const mapping_config11_t& mapping) {
+    return (mapping_config_t){
+        .target_usage = mapping.target_usage,
+        .source_usage = mapping.source_usage,
+        .scaling = mapping.scaling,
+        .layer_mask = mapping.layer_mask,
+        .flags = mapping.flags,
+        .source_port = legacy_hub_port_path(mapping.hub_ports & 0x0F),
+        .target_port = legacy_hub_port_path(mapping.hub_ports >> 4),
     };
 }
 
@@ -363,7 +375,7 @@ void load_config_v11(const uint8_t* persisted_config) {
     macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v11_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
-        config_mappings.push_back(buffer_mappings[i]);
+        config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
     }
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v11_t) + config->mapping_count * sizeof(mapping_config11_t));
@@ -423,7 +435,7 @@ void load_config_v12(const uint8_t* persisted_config) {
     macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v12_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
-        config_mappings.push_back(buffer_mappings[i]);
+        config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
     }
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v12_t) + config->mapping_count * sizeof(mapping_config11_t));
@@ -491,7 +503,7 @@ void load_config_v13(const uint8_t* persisted_config) {
     macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v13_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
-        config_mappings.push_back(buffer_mappings[i]);
+        config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
     }
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v13_t) + config->mapping_count * sizeof(mapping_config11_t));
@@ -626,7 +638,7 @@ bool load_config(const uint8_t* persisted_config) {
     macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v18_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
-        config_mappings.push_back(buffer_mappings[i]);
+        config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
     }
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v18_t) + config->mapping_count * sizeof(mapping_config11_t));

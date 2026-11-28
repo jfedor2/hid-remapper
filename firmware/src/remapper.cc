@@ -113,11 +113,14 @@ std::vector<int32_t*> input_refs;
 // What expressions read for tap/hold/sticky states of inputs that don't have them (an empty list).
 static const input_list_t no_derived_input;
 
-// MIDI devices that are plugged in (dev_addr; their hub ports are in hub_ports), and their
-// states, by interface_state_key(midi_interface(dev_addr), usage, raw). We don't know up front
-// which inputs a MIDI device has, so it gets a state for every MIDI input that something reads
-// from its port (or from any port).
-std::vector<uint8_t> midi_devices;
+// MIDI devices that are plugged in, and their states, by interface_state_key(midi_interface(dev_addr),
+// usage, raw). We don't know up front which inputs a MIDI device has, so it gets a state for every
+// MIDI input that something reads from its port (or from any port).
+struct midi_device_t {
+    uint8_t dev_addr;
+    uint16_t port;  // port_path()
+};
+std::vector<midi_device_t> midi_devices;
 std::unordered_map<uint64_t, int32_t*> midi_states;
 
 std::unordered_map<uint32_t, int32_t> accumulated;  // usage -> relative movement, * 1000
@@ -147,15 +150,13 @@ uint8_t monitor_report_idx = 0;
 #define NREGISTERS 32
 int32_t registers[NREGISTERS] = { 0 };
 std::vector<register_ptrs_t> register_ptrs;
-uint8_t port_register = 0;
+uint16_t port_register = 0;  // port_path() the input state ops read from, set with PORT
 
 uint64_t frame_counter = 0;
 
-#define HUB_PORT_NONE 255
-#define NPORTS 15
-std::unordered_map<uint8_t, uint8_t> hub_ports;  // dev_addr -> hub_port
+std::unordered_map<uint16_t, uint16_t> interface_ports;  // dev_addr << 8 | instance -> port_path()
+std::unordered_map<uint8_t, uint16_t> device_ports;      // dev_addr -> port_path() without the interface
 std::unordered_map<uint8_t, std::pair<uint16_t, uint16_t>> device_vid_pid;  // dev_addr -> (vid, pid)
-uint16_t active_ports_mask = 0;
 
 uint8_t dpad_state = 0;
 
@@ -397,8 +398,29 @@ enum Derived : uint8_t {
 
 // Unmapped passthrough has its own state slots (separate from user mappings for the same
 // usage) so that inputs can be bound to them selectively, see passthrough_compatible().
-static inline uint64_t state_slot_key(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough, Derived derived) {
-    return ((uint64_t) derived << 42) | (passthrough ? ((uint64_t) 1 << 41) : 0) | (raw ? ((uint64_t) 1 << 40) : 0) | ((uint64_t) hub_port << 32) | usage;
+// port is a port_path() as mappings have it (which inputs they take).
+static inline uint64_t state_slot_key(uint32_t usage, uint16_t port, bool raw, bool passthrough, Derived derived) {
+    return ((uint64_t) derived << 50) | (passthrough ? ((uint64_t) 1 << 49) : 0) | (raw ? ((uint64_t) 1 << 48) : 0) | ((uint64_t) port << 32) | usage;
+}
+
+static inline uint32_t key_usage(uint64_t key) {
+    return key & 0xFFFFFFFF;
+}
+
+static inline uint16_t key_port(uint64_t key) {
+    return (key >> 32) & 0xFFFF;
+}
+
+static inline bool key_raw(uint64_t key) {
+    return (key >> 48) & 1;
+}
+
+static inline bool key_passthrough(uint64_t key) {
+    return (key >> 49) & 1;
+}
+
+static inline Derived key_derived(uint64_t key) {
+    return (Derived) (key >> 50);
 }
 
 static int32_t* alloc_state_slot() {
@@ -443,12 +465,12 @@ static bool is_own_input(uint32_t usage, Derived derived) {
 }
 
 static inline bool is_own_input(uint64_t key) {
-    return is_own_input(key & 0xFFFFFFFF, (Derived) (key >> 42));
+    return is_own_input(key_usage(key), key_derived(key));
 }
 
 // Device inputs' lists are filled in by update_their_descriptor_derivates().
-static input_list_t* assign_input_list(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough = false, Derived derived = INPUT) {
-    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
+static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough = false, Derived derived = INPUT) {
+    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived);
     auto search = input_lists.find(key);
     if (search != input_lists.end()) {
         return &search->second;
@@ -480,19 +502,19 @@ static inline uint16_t midi_interface(uint8_t dev_addr) {
     return ((uint16_t) dev_addr << 8) | 0xFF;
 }
 
-static input_list_t* find_input_list(uint32_t usage, uint8_t hub_port, bool raw, bool passthrough) {
-    auto search = input_lists.find(state_slot_key(usage, hub_port, raw, passthrough, INPUT));
+static input_list_t* find_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough) {
+    auto search = input_lists.find(state_slot_key(usage, port, raw, passthrough, INPUT));
     return (search != input_lists.end()) ? &search->second : NULL;
 }
 
-static inline const input_list_t* get_input_list(uint32_t usage, uint8_t hub_port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT) {
-    uint64_t key = state_slot_key(usage, hub_port, raw, passthrough, derived);
+static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT) {
+    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived);
     auto search = input_lists.find(key);
     if (search != input_lists.end()) {
         return &search->second;
     }
     if (assign_if_absent) {
-        const input_list_t* list = assign_input_list(usage, hub_port, raw, passthrough, derived);
+        const input_list_t* list = assign_input_list(usage, port, raw, passthrough, derived);
         if (list != NULL) {
             their_descriptor_updated = true;  // so that devices that have it add themselves
         }
@@ -501,16 +523,16 @@ static inline const input_list_t* get_input_list(uint32_t usage, uint8_t hub_por
     return NULL;
 }
 
-static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint8_t hub_port) {
-    return get_input_list(usage, hub_port, false, false, false, derived);
+static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint16_t port) {
+    return get_input_list(usage, port, false, false, false, derived);
 }
 
 // Our own state for an input that doesn't come from devices, for writing to it.
-inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool raw = false, Derived derived = INPUT) {
+inline int32_t* get_state_ptr(uint32_t usage, uint16_t port, bool raw = false, Derived derived = INPUT) {
     if (!is_own_input(usage, derived)) {
         return NULL;
     }
-    const input_list_t* list = get_input_list(usage, hub_port, false, raw, false, derived);
+    const input_list_t* list = get_input_list(usage, port, false, raw, false, derived);
     return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset] : NULL;
 }
 
@@ -574,11 +596,11 @@ static inline bool pressed(const input_list_t* list) {
 }
 
 void set_mapping_from_config() {
-    // (hub_port+target, source) pairs, grouped by target further down. This used to be
+    // (target_port+target, source) pairs, grouped by target further down. This used to be
     // a map of vectors, but that takes two allocations per target and this function
     // runs into the heap limit on platforms with less RAM to spare.
     std::vector<std::pair<uint64_t, map_source_t>> sources_list;
-    std::unordered_map<uint64_t, uint8_t> sticky_usage_map;  // trigger (derived, hub_port, usage) -> layer mask
+    std::unordered_map<uint64_t, uint8_t> sticky_usage_map;  // trigger (derived, port, usage) -> layer mask
     std::unordered_set<uint64_t> tap_hold_usage_set;
     std::unordered_map<uint32_t, uint8_t> mapped_on_layers;  // usage -> layer mask
 
@@ -600,7 +622,6 @@ void set_mapping_from_config() {
     register_ptrs.clear();
     memset(input_state, 0, sizeof(input_state));
     sticky_layer_resets.clear();
-    active_ports_mask = 0;
     uint32_t gpio_in_mask_ = 0;
     uint32_t gpio_out_mask_ = 0;
 
@@ -608,14 +629,11 @@ void set_mapping_from_config() {
 
     for (auto const& mapping : config_mappings) {
         uint8_t layer_mask = mapping.layer_mask;
-        uint8_t source_port = mapping.hub_ports & 0x0F;
-        uint8_t orig_source_port = source_port;
-        if (((mapping.source_usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
-            ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE) ||
-            ((mapping.source_usage & 0xFFFF0000) == GPIO_USAGE_PAGE)) {
+        uint16_t source_port = mapping.source_port;
+        if (is_own_input(mapping.source_usage, INPUT)) {
             source_port = 0;
         }
-        uint8_t target_port = (mapping.hub_ports >> 4) & 0x0F;
+        uint16_t target_port = mapping.target_port;
         if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
             uint16_t layer = mapping.target_usage & 0xFFFF;
             if (mapping.flags & MAPPING_FLAG_STICKY) {
@@ -664,13 +682,12 @@ void set_mapping_from_config() {
                 .tap = tap,
                 .hold = hold,
                 .value_x1000 = value_x1000,
-                .orig_source_port = orig_source_port,
                 .layer_mask = layer_mask,
                 .input = sticky ? sticky_input : trigger_input,
             });
 
             if (sticky) {
-                sticky_usage_map[((uint64_t) trigger << 40) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
+                sticky_usage_map[((uint64_t) trigger << 48) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
                 if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
                     sticky_layer_resets.push_back((sticky_layer_reset_t){
                         .trigger = trigger_input,
@@ -706,7 +723,7 @@ void set_mapping_from_config() {
                 }
             }
         }
-        mapped_on_layers[mapping.source_usage] |= layer_mask;  // usage mapped on any hub_port is considered to be mapped
+        mapped_on_layers[mapping.source_usage] |= layer_mask;  // usage mapped on any port is considered to be mapped
     }
 
     my_mutex_enter(MutexId::MACROS);
@@ -727,23 +744,23 @@ void set_mapping_from_config() {
 
     for (auto const& [key, layer_mask] : sticky_usage_map) {
         uint32_t usage = key & 0xFFFFFFFF;
-        uint8_t hub_port = (key >> 32) & 0xFF;
-        Derived trigger = (Derived) (key >> 40);
+        uint16_t port = (key >> 32) & 0xFFFF;
+        Derived trigger = (Derived) (key >> 48);
         sticky_usages.push_back((sticky_usage_t){
-            .trigger = get_derived_input(trigger, usage, hub_port),
-            .sticky_state = get_state_ptr(usage, hub_port, false, STICKY),
+            .trigger = get_derived_input(trigger, usage, port),
+            .sticky_state = get_state_ptr(usage, port, false, STICKY),
             .layer_mask = layer_mask,
         });
     }
 
-    for (auto const hub_port_usage : tap_hold_usage_set) {
-        uint32_t usage = hub_port_usage & 0xFFFFFFFF;
-        uint8_t hub_port = hub_port_usage >> 32;
+    for (auto const port_usage : tap_hold_usage_set) {
+        uint32_t usage = port_usage & 0xFFFFFFFF;
+        uint16_t port = port_usage >> 32;
         tap_hold_usages.push_back((tap_hold_usage_t){
-            .input = get_input_list(usage, hub_port),
-            .tap_state = get_state_ptr(usage, hub_port, false, TAP),
-            .hold_state = get_state_ptr(usage, hub_port, false, HOLD),
-            .tap_or_hold_state = get_state_ptr(usage, hub_port, false, TAP_OR_HOLD),
+            .input = get_input_list(usage, port),
+            .tap_state = get_state_ptr(usage, port, false, TAP),
+            .hold_state = get_state_ptr(usage, port, false, HOLD),
+            .tap_or_hold_state = get_state_ptr(usage, port, false, TAP_OR_HOLD),
             .pressed_at = 0,
         });
     }
@@ -841,16 +858,16 @@ void set_mapping_from_config() {
     reverse_mapping.reserve(n_others);
 
     for (auto group_start = sources_list.begin(); group_start != sources_list.end();) {
-        uint64_t hub_port_target = group_start->first;
+        uint64_t port_target = group_start->first;
         auto group_end = group_start;
-        while ((group_end != sources_list.end()) && (group_end->first == hub_port_target)) {
+        while ((group_end != sources_list.end()) && (group_end->first == port_target)) {
             group_end++;
         }
-        uint8_t hub_port = (hub_port_target >> 32) & 0xFF;
-        uint32_t target = hub_port_target & 0xFFFFFFFF;
+        uint16_t target_port = (port_target >> 32) & 0xFFFF;
+        uint32_t target = port_target & 0xFFFFFFFF;
         reverse_mapping_t rev_map = {
             .target = target,
-            .hub_port = hub_port,
+            .target_port = target_port,
         };
         rev_map.sources.reserve(group_end - group_start);
         for (auto it = group_start; it != group_end; it++) {
@@ -985,6 +1002,24 @@ static uint8_t dpad_table[16] = { 8, 6, 2, 8, 0, 7, 1, 0, 4, 5, 3, 4, 8, 6, 2, 8
 static inline uint8_t dpad(bool left, bool right, bool up, bool down) {
     uint8_t index = left | (right << 1) | (up << 2) | (down << 3);
     return dpad_table[index];
+}
+
+// Something is plugged in where the port path says (0 means anywhere, and is always true).
+static bool any_device_on(uint16_t port) {
+    if (port == 0) {
+        return true;
+    }
+    for (auto const& [interface, interface_port] : interface_ports) {
+        if (port_path_matches(port, interface_port)) {
+            return true;
+        }
+    }
+    for (auto const& midi_device : midi_devices) {
+        if (port_path_matches(port, midi_device.port)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
@@ -1147,9 +1182,10 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 stack[ptr] -= ((stack[ptr] % 1000) + 1000) % 1000;
                 break;
             case Op::PORT:
-                port_register = stack[ptr] / 1000;
-                if (port_register > NPORTS) {
-                    port_register = 0;
+                // A port_path(), or 1-15 as older configs had it (a hub port number).
+                {
+                    int32_t port = stack[ptr] / 1000;
+                    port_register = ((port < 0) || (port > 0xFFFF)) ? 0 : ((port <= 15) ? legacy_hub_port_path(port) : port);
                 }
                 ptr--;
                 break;
@@ -1230,7 +1266,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 ptr--;
                 break;
             case Op::PLUGGED_IN:
-                stack[++ptr] = 1000 * ((port_register == 0) || (active_ports_mask & (1 << port_register)));
+                stack[++ptr] = 1000 * any_device_on(port_register);
                 break;
             case Op::INPUT_STATE_SCALED:
                 if (elem.input == NULL) {
@@ -1422,9 +1458,7 @@ void process_mapping(bool auto_repeat) {
         bool register_target = (target & 0xFFFF0000) == REGISTER_USAGE_PAGE;
         if (rev_map.is_relative) {
             for (auto& map_source : rev_map.sources) {
-                if (((map_source.orig_source_port != 0) &&
-                        !(active_ports_mask & (1 << map_source.orig_source_port))) ||
-                    !has_input(map_source.input)) {
+                if (!has_input(map_source.input)) {
                     continue;
                 }
                 int32_t value = 0;
@@ -1459,9 +1493,7 @@ void process_mapping(bool auto_repeat) {
         } else {  // our_usage is absolute
             int32_t value = rev_map.default_value;
             for (auto const& map_source : rev_map.sources) {
-                if (((map_source.orig_source_port != 0) &&
-                        !(active_ports_mask & (1 << map_source.orig_source_port))) ||
-                    !has_input(map_source.input)) {
+                if (!has_input(map_source.input)) {
                     continue;
                 }
                 int32_t input = input_value(map_source.input);
@@ -1692,14 +1724,14 @@ bool send_monitor_report(send_report_t do_send_report) {
 
 // Returns false if the monitor report is full. Callers only record a value as
 // reported if it was queued, so that a change that didn't fit gets sent later.
-bool monitor_usage(uint32_t usage, int32_t value, uint8_t hub_port) {
+bool monitor_usage(uint32_t usage, int32_t value, uint16_t port) {
     if (monitor_usages_queued == sizeof(monitor_report[0].items) / sizeof(monitor_report[0].items[0])) {
         return false;
     }
     monitor_report[monitor_report_idx].items[monitor_usages_queued++] = {
         .usage = usage,
         .value = value,
-        .hub_port = hub_port,
+        .port = port,
     };
     return true;
 }
@@ -1763,7 +1795,7 @@ inline void read_input_range(const uint8_t* report, int len, uint32_t source_usa
     }
 }
 
-inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint8_t hub_port) {
+inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint16_t port) {
     int32_t value = 0;
     if (their_usage.is_array) {
         for (unsigned int i = 0; i < their_usage.count; i++) {
@@ -1789,12 +1821,12 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
     // all (adding them up would misrepresent what the device sends).
     if (their_usage.is_relative) {
         if (value != 0) {
-            monitor_usage(source_usage, value, hub_port);
+            monitor_usage(source_usage, value, port);
         }
     } else {
         if ((their_usage.size == 1) || their_usage.is_array) {
             if (value != (1 & (monitor_input_state[source_usage] >> interface_idx))) {
-                if (monitor_usage(source_usage, value, hub_port)) {
+                if (monitor_usage(source_usage, value, port)) {
                     if (value) {
                         monitor_input_state[source_usage] |= 1 << interface_idx;
                     } else {
@@ -1804,7 +1836,7 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
             }
         } else {
             if (value != monitor_input_state[source_usage]) {
-                if (monitor_usage(source_usage, value, hub_port)) {
+                if (monitor_usage(source_usage, value, port)) {
                     monitor_input_state[source_usage] = value;
                 }
             }
@@ -1812,7 +1844,7 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
     }
 }
 
-inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint8_t hub_port) {
+inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint16_t port) {
     // is_array and !is_relative is implied
     for (unsigned int i = 0; i < their_usage.count; i++) {
         uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
@@ -1822,7 +1854,7 @@ inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t so
             uint32_t actual_usage = source_usage + bits - their_usage.logical_minimum;
             // for array range inputs, "key-up" events (value=0) don't show up in the monitor
             if (monitor_enabled && ((actual_usage & 0xFFFF) != 0)) {
-                monitor_usage(actual_usage, 1, hub_port);
+                monitor_usage(actual_usage, 1, port);
             }
         }
     }
@@ -1873,10 +1905,8 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     }
 
     uint8_t interface_idx = interface_index[interface];
-    uint8_t hub_port = hub_ports[interface >> 8];
-    if (hub_port != HUB_PORT_NONE) {
-        active_ports_mask |= 1 << hub_port;
-    }
+    auto port_search = interface_ports.find(interface);
+    uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
 
     if (!is_rollover(report, len, interface, report_id)) {
         auto const& range_states = array_range_usages[interface][report_id];
@@ -1903,9 +1933,9 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
         };
         auto monitor_one = [&](uint32_t their_usage, usage_def_t const& their_usage_def) {
             if (their_usage_def.usage_maximum == 0) {
-                monitor_read_input(report, len, their_usage, their_usage_def, interface_idx, hub_port);
+                monitor_read_input(report, len, their_usage, their_usage_def, interface_idx, port);
             } else {
-                monitor_read_input_range(report, len, their_usage, their_usage_def, interface_idx, hub_port);
+                monitor_read_input_range(report, len, their_usage, their_usage_def, interface_idx, port);
             }
         };
 
@@ -1945,10 +1975,11 @@ static void set_midi_input_state(uint8_t dev_addr, uint32_t usage, bool raw, int
 }
 
 void handle_received_midi(uint8_t dev_addr, uint8_t* midi_msg) {
-    auto search = hub_ports.find(dev_addr);
-    uint8_t hub_port = (search != hub_ports.end()) ? search->second : HUB_PORT_NONE;
-    if (hub_port != HUB_PORT_NONE) {
-        active_ports_mask |= 1 << hub_port;
+    uint16_t port = 0;
+    for (auto const& midi_device : midi_devices) {
+        if (midi_device.dev_addr == dev_addr) {
+            port = midi_device.port;
+        }
     }
     uint32_t usage = 0;
     int32_t raw_val = 0;
@@ -1985,7 +2016,7 @@ void handle_received_midi(uint8_t dev_addr, uint8_t* midi_msg) {
         set_midi_input_state(dev_addr, usage, false, scaled_val);
         set_midi_input_state(dev_addr, usage, true, raw_val);
         if (monitor_enabled) {
-            monitor_usage(usage, raw_val, hub_port);
+            monitor_usage(usage, raw_val, port);
         }
     }
 }
@@ -2142,25 +2173,60 @@ void update_their_descriptor_derivates() {
     array_range_usages.clear();
     rollover_usages.clear();
 
+    // The port paths that lists take device inputs from. A device's inputs go to the lists
+    // whose port path matches the device's (see port_path_matches()).
+    std::vector<uint16_t> list_ports;
+    for (auto const& [key, list] : input_lists) {
+        if (!is_own_input(key) && !key_passthrough(key)) {
+            list_ports.push_back(key_port(key));
+        }
+    }
+    std::sort(list_ports.begin(), list_ports.end());
+    list_ports.erase(std::unique(list_ports.begin(), list_ports.end()), list_ports.end());
+    std::vector<uint16_t> ports;  // the ones that match the current device
+    auto find_ports = [&](uint16_t device_port) {
+        ports.clear();
+        for (uint16_t port : list_ports) {
+            if (port_path_matches(port, device_port)) {
+                ports.push_back(port);
+            }
+        }
+    };
+    std::vector<input_list_t*> scaled_lists;
+    std::vector<input_list_t*> raw_lists;
+    auto find_lists = [&](uint32_t usage, bool passthrough) {
+        scaled_lists.clear();
+        raw_lists.clear();
+        for (uint16_t port : ports) {
+            input_list_t* list = find_input_list(usage, port, false, false);
+            if (list != NULL) {
+                scaled_lists.push_back(list);
+            }
+            list = find_input_list(usage, port, true, false);
+            if (list != NULL) {
+                raw_lists.push_back(list);
+            }
+        }
+        if (passthrough) {
+            input_list_t* list = find_input_list(usage, 0, false, true);
+            if (list != NULL) {
+                scaled_lists.push_back(list);
+            }
+        }
+    };
+
     for (auto& [interface, report_id_usage_map] : their_usages) {
-        uint8_t hub_port = hub_ports[interface >> 8];
+        auto port_search = interface_ports.find(interface);
+        find_ports((port_search != interface_ports.end()) ? port_search->second : 0);
         for (auto& [report_id, usage_map] : report_id_usage_map) {
             for (auto [usage, usage_def] : usage_map) {
                 usage_def.should_be_scaled = should_scale_input(usage_def);
                 bool binary = (usage_def.size == 1) || usage_def.is_array;
                 if (usage_def.usage_maximum == 0) {
                     their_usage_ranges_set.insert(((uint64_t) usage << 32) | usage);
-                    input_list_t* scaled_lists[] = {
-                        find_input_list(usage, 0, false, false),
-                        find_input_list(usage, hub_port, false, false),
-                        passthrough_compatible(usage, usage_def.tlc_class) ? find_input_list(usage, 0, false, true) : NULL,
-                    };
-                    input_list_t* raw_lists[] = {
-                        find_input_list(usage, 0, true, false),
-                        find_input_list(usage, hub_port, true, false),
-                    };
-                    bool any_scaled = scaled_lists[0] || scaled_lists[1] || scaled_lists[2];
-                    bool any_raw = raw_lists[0] || raw_lists[1];
+                    find_lists(usage, passthrough_compatible(usage, usage_def.tlc_class));
+                    bool any_scaled = !scaled_lists.empty();
+                    bool any_raw = !raw_lists.empty();
                     // Only absolute values that we scale have a raw value that's different.
                     // Arrays are binary (read_input() writes 0 or 1 to the state), whatever
                     // their logical range.
@@ -2171,18 +2237,16 @@ void update_their_descriptor_derivates() {
                     usage_def.raw_state = (any_raw && separate_raw) ? get_state(interface, usage, true, raw_neutral) : NULL;
                     int32_t* raw_state = separate_raw ? usage_def.raw_state : usage_def.state;
 
-                    auto add_refs = [&](input_list_t* const* lists, size_t n, int32_t* state, int32_t neutral) {
+                    auto add_refs = [&](const std::vector<input_list_t*>& lists, int32_t* state, int32_t neutral) {
                         if (state == NULL) {
                             return;
                         }
-                        for (size_t i = 0; i < n; i++) {
-                            if (lists[i] != NULL) {
-                                refs.push_back({ lists[i], state, neutral, usage_def.is_relative, binary });
-                            }
+                        for (input_list_t* list : lists) {
+                            refs.push_back({ list, state, neutral, usage_def.is_relative, binary });
                         }
                     };
-                    add_refs(scaled_lists, 3, usage_def.state, scaled_neutral);
-                    add_refs(raw_lists, 2, raw_state, raw_neutral);
+                    add_refs(scaled_lists, usage_def.state, scaled_neutral);
+                    add_refs(raw_lists, raw_state, raw_neutral);
 
                     if (usage_def.is_relative && (usage_def.state != NULL)) {
                         relative_usages.push_back(usage_def.state);
@@ -2200,18 +2264,10 @@ void update_their_descriptor_derivates() {
                     their_usage_ranges_set.insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
                     bool any_used = false;
                     for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
-                        input_list_t* lists[] = {
-                            find_input_list(actual_usage, 0, false, false),
-                            find_input_list(actual_usage, hub_port, false, false),
-                            passthrough_compatible(actual_usage, usage_def.tlc_class) ? find_input_list(actual_usage, 0, false, true) : NULL,
-                            find_input_list(actual_usage, 0, true, false),
-                            find_input_list(actual_usage, hub_port, true, false),
-                        };
+                        find_lists(actual_usage, passthrough_compatible(actual_usage, usage_def.tlc_class));
+                        scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
                         int32_t* state = NULL;
-                        for (input_list_t* list : lists) {
-                            if (list == NULL) {
-                                continue;
-                            }
+                        for (input_list_t* list : scaled_lists) {
                             if (state == NULL) {
                                 state = get_state(interface, actual_usage, false, 0);
                                 if (state == NULL) {
@@ -2246,21 +2302,18 @@ void update_their_descriptor_derivates() {
     // MIDI devices: a state for every MIDI input that something reads from the device's port or any port.
     midi_states.clear();
     for (auto& [key, list] : input_lists) {
-        uint32_t usage = key & 0xFFFFFFFF;
-        if (((usage & 0xFFFF0000) != MIDI_USAGE_PAGE) || ((key >> 41) != 0)) {  // derived states and passthrough aren't for MIDI inputs
+        uint32_t usage = key_usage(key);
+        if (((usage & 0xFFFF0000) != MIDI_USAGE_PAGE) || key_passthrough(key) || (key_derived(key) != INPUT)) {
             continue;
         }
-        bool raw = (key >> 40) & 1;
-        uint8_t list_port = (key >> 32) & 0xFF;
-        for (uint8_t dev_addr : midi_devices) {
-            auto search = hub_ports.find(dev_addr);
-            uint8_t hub_port = (search != hub_ports.end()) ? search->second : HUB_PORT_NONE;
-            if ((list_port != 0) && (list_port != hub_port)) {
+        bool raw = key_raw(key);
+        for (auto const& midi_device : midi_devices) {
+            if (!port_path_matches(key_port(key), midi_device.port)) {
                 continue;
             }
-            int32_t* state = get_state(midi_interface(dev_addr), usage, raw, 0);
+            int32_t* state = get_state(midi_interface(midi_device.dev_addr), usage, raw, 0);
             if (state != NULL) {
-                midi_states[interface_state_key(midi_interface(dev_addr), usage, raw)] = state;
+                midi_states[interface_state_key(midi_interface(midi_device.dev_addr), usage, raw)] = state;
                 refs.push_back({ &list, state, 0, false, false });
             }
         }
@@ -2350,8 +2403,9 @@ void update_their_descriptor_derivates() {
         if (search != their_out_usages_flat.end()) {
             rev_map.our_usages.clear();
             for (auto dev_addr_int_rep_id : search->second) {
-                uint8_t hub_port = hub_ports[dev_addr_int_rep_id >> 24];
-                if ((rev_map.hub_port == 0) || (rev_map.hub_port == hub_port)) {
+                auto port_search = interface_ports.find(dev_addr_int_rep_id >> 16);
+                uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
+                if (port_path_matches(rev_map.target_port, port)) {
                     auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
                     rev_map.our_usages.push_back((out_usage_def_t){
                         .data = out_reports[dev_addr_int_rep_id],
@@ -2474,8 +2528,9 @@ void set_monitor_enabled(bool enabled) {
     }
 }
 
-void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, uint8_t hub_port) {
-    hub_ports[interface >> 8] = (hub_port != 0) ? hub_port : HUB_PORT_NONE;
+void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, uint16_t port) {
+    interface_ports[interface] = port;
+    device_ports[interface >> 8] = port & 0xFFF0;
     device_vid_pid[interface >> 8] = { vid, pid };
     if (our_descriptor->device_connected != nullptr) {
         our_descriptor->device_connected(interface, vid, pid);
@@ -2487,54 +2542,44 @@ void device_disconnected_callback(uint8_t dev_addr) {
         our_descriptor->device_disconnected(dev_addr);
     }
     clear_descriptor_data(dev_addr);
-    uint8_t hub_port = hub_ports[dev_addr];
-    if ((hub_port != 0) && (hub_port != HUB_PORT_NONE)) {
-        active_ports_mask &= ~(1 << hub_port);
+    for (auto it = interface_ports.begin(); it != interface_ports.end();) {
+        it = ((it->first >> 8) == dev_addr) ? interface_ports.erase(it) : std::next(it);
     }
-    hub_ports.erase(dev_addr);
+    device_ports.erase(dev_addr);
     device_vid_pid.erase(dev_addr);
 }
 
-void midi_device_connected(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint8_t hub_port) {
-    hub_ports[dev_addr] = (hub_port != 0) ? hub_port : HUB_PORT_NONE;
+void midi_device_connected(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint16_t port) {
+    device_ports[dev_addr] = port & 0xFFF0;
     device_vid_pid[dev_addr] = { vid, pid };
-    if (std::find(midi_devices.begin(), midi_devices.end(), dev_addr) == midi_devices.end()) {
-        midi_devices.push_back(dev_addr);
-    }
+    midi_device_disconnected(dev_addr);  // in case we didn't hear about it
+    midi_devices.push_back({ .dev_addr = dev_addr, .port = port });
     their_descriptor_updated = true;
 }
 
 void midi_device_disconnected(uint8_t dev_addr) {
-    auto it = std::find(midi_devices.begin(), midi_devices.end(), dev_addr);
-    if (it == midi_devices.end()) {
-        return;
-    }
-    midi_devices.erase(it);
-    auto search = hub_ports.find(dev_addr);
-    if (search != hub_ports.end()) {
-        if (search->second != HUB_PORT_NONE) {
-            active_ports_mask &= ~(1 << search->second);
+    for (auto it = midi_devices.begin(); it != midi_devices.end(); it++) {
+        if (it->dev_addr == dev_addr) {
+            midi_devices.erase(it);
+            their_descriptor_updated = true;
+            break;
         }
-        hub_ports.erase(search);
     }
-    device_vid_pid.erase(dev_addr);
-    their_descriptor_updated = true;
 }
 
 std::vector<connected_device_t> get_connected_devices() {
     std::vector<connected_device_t> devices;
     for (auto const& [dev_addr, vid_pid] : device_vid_pid) {
-        auto search = hub_ports.find(dev_addr);
-        uint8_t hub_port = (search != hub_ports.end()) ? search->second : HUB_PORT_NONE;
+        auto search = device_ports.find(dev_addr);
         devices.push_back((connected_device_t){
             .dev_addr = dev_addr,
-            .hub_port = (uint8_t) ((hub_port == HUB_PORT_NONE) ? 0 : hub_port),
+            .port = (search != device_ports.end()) ? search->second : (uint16_t) 0,
             .vid = vid_pid.first,
             .pid = vid_pid.second,
         });
     }
     std::sort(devices.begin(), devices.end(), [](auto const& a, auto const& b) {
-        return (a.hub_port != b.hub_port) ? (a.hub_port < b.hub_port) : (a.dev_addr < b.dev_addr);
+        return (a.port != b.port) ? (a.port < b.port) : (a.dev_addr < b.dev_addr);
     });
     return devices;
 }

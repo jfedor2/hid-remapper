@@ -47,7 +47,7 @@ static const uint8_t MAX_OP = (uint8_t) Op::DEADZONE2;
 // Everything a Config message sets, decoded and validated before any of it
 // replaces the current config. Starts out with the defaults.
 struct staged_config_t {
-    std::vector<mapping_config11_t> mappings;
+    std::vector<mapping_config_t> mappings;
     std::vector<std::vector<uint32_t>> macros[NMACROS];
     std::vector<expr_elem_t> expressions[NEXPRESSIONS];
     std::vector<quirk_t> quirks;
@@ -103,10 +103,10 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
         printf("config: source_collection isn't supported\n");
         return false;
     }
-    if ((m.layer_mask > 0xFF) || (m.source_port > 0x0F) || (m.target_port > 0x0F)) {
+    if ((m.layer_mask > 0xFF) || (m.source_port > 0xFFFF) || (m.target_port > 0xFFFF)) {
         return false;
     }
-    staged->mappings.push_back((mapping_config11_t){
+    staged->mappings.push_back((mapping_config_t){
         .target_usage = m.target_usage,
         .source_usage = m.source_usage,
         .scaling = m.has_scaling ? m.scaling : (int32_t) DEFAULT_SCALING,
@@ -114,7 +114,8 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
         .flags = (uint8_t) ((m.sticky ? MAPPING_FLAG_STICKY : 0) |
                             (m.tap ? MAPPING_FLAG_TAP : 0) |
                             (m.hold ? MAPPING_FLAG_HOLD : 0)),
-        .hub_ports = (uint8_t) (m.source_port | (m.target_port << 4)),
+        .source_port = (uint16_t) m.source_port,
+        .target_port = (uint16_t) m.target_port,
     });
     return true;
 }
@@ -402,8 +403,8 @@ static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void*
         m.sticky = (mapping.flags & MAPPING_FLAG_STICKY) != 0;
         m.tap = (mapping.flags & MAPPING_FLAG_TAP) != 0;
         m.hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
-        m.source_port = mapping.hub_ports & 0x0F;
-        m.target_port = mapping.hub_ports >> 4;
+        m.source_port = mapping.source_port;
+        m.target_port = mapping.target_port;
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Mapping_fields, &m)) {
             return false;

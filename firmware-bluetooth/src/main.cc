@@ -764,7 +764,8 @@ static void hogp_ready_work_fn(struct k_work* work) {
         bt_foreach_bond(BT_ID_DEFAULT, find_bond_cb, &find_bond);
         LOG_DBG("found bond idx: %d", find_bond.found_idx);
         uint8_t conn_idx = bt_conn_index(bt_hogp_conn(item.hogp));
-        device_connected_callback(conn_idx << 8, device_vid[conn_idx], device_pid[conn_idx], find_bond.found_idx);
+        // The bond slot is the device's (virtual) hub port.
+        device_connected_callback(conn_idx << 8, device_vid[conn_idx], device_pid[conn_idx], legacy_hub_port_path(find_bond.found_idx));
 
         while (NULL != (rep = bt_hogp_rep_next(item.hogp, rep))) {
             if (bt_hogp_rep_type(rep) == BT_HIDS_REPORT_TYPE_INPUT) {

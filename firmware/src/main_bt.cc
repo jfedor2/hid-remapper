@@ -837,7 +837,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     // VID/PID reported as 1/1 like the nRF variant; real values
                     // would need a separate Device ID SDP query (only matters
                     // for device-specific quirks, which this variant has none of).
-                    device_connected_callback(idx << 8, 1, 1, slot);
+                    // The bond slot is the device's (virtual) hub port.
+                    device_connected_callback(idx << 8, 1, 1, legacy_hub_port_path(slot));
                     break;
                 }
 

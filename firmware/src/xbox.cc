@@ -1,6 +1,7 @@
 #include "xbox.h"
 #include "constants.h"
 #include "remapper.h"
+#include "usb_host_port.h"
 
 #define NXDEVS 8
 
@@ -322,7 +323,7 @@ static void process_setup(struct xdev_t* xdev) {
                 xbox_one_descriptor,
                 sizeof(xbox_one_descriptor),
                 (uint16_t) (xdev->dev_addr << 8) | xdev->itf_num,
-                get_hub_port(xdev->dev_addr), xdev->itf_num);
+                usb_device_port(xdev->dev_addr), xdev->itf_num);
             usbh_driver_set_config_complete(xdev->dev_addr, xdev->itf_num);
             break;
     }
@@ -350,7 +351,7 @@ bool xboxh_set_config(uint8_t dev_addr, uint8_t itf_num) {
                 xbox_360_descriptor,
                 sizeof(xbox_360_descriptor),
                 (uint16_t) (xdev->dev_addr << 8) | xdev->itf_num,
-                get_hub_port(xdev->dev_addr), xdev->itf_num);
+                usb_device_port(xdev->dev_addr), xdev->itf_num);
             usbh_driver_set_config_complete(xdev->dev_addr, xdev->itf_num);
             break;
         default:

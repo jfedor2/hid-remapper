@@ -166,7 +166,6 @@ struct map_source_t {
     bool is_relative = false;
     bool is_binary = false;
     bool value_x1000 = false;  // expressions and registers hold values * 1000
-    uint8_t orig_source_port = 0;
     uint8_t layer_mask = 1;
     // What the mapping reads: the input itself, its tap or hold state,
     // or for sticky mappings the sticky state (one bit per layer).
@@ -187,7 +186,7 @@ struct out_usage_def_t {
 struct reverse_mapping_t {
     uint32_t target;
     uint8_t default_value = 0;  // should be int32_t theoretically, but currently all defaults fit uint8_t
-    uint8_t hub_port = 0;
+    uint16_t target_port = 0;  // port_path() of the devices whose outputs it goes to, 0 = all
     bool is_relative = false;
     std::vector<out_usage_def_t> our_usages;
     std::vector<map_source_t> sources;
@@ -220,9 +219,29 @@ struct sticky_layer_reset_t {
     uint8_t layer;
 };
 
+// Where a device input comes from: root port, first and second level hub port
+// and interface (USB interface number + 1), 4 bits each. In a mapping it says which
+// inputs it takes (or which devices' outputs it goes to): 0 as the root port or the
+// interface means all of them and 0 as both hub ports means any hub ports (the hub
+// ports are matched as one), so 0 is everything.
+static inline uint16_t port_path(uint8_t root_port, uint8_t hub_port1, uint8_t hub_port2, uint8_t interface) {
+    return ((root_port & 0x0F) << 12) | ((hub_port1 & 0x0F) << 8) | ((hub_port2 & 0x0F) << 4) | (interface & 0x0F);
+}
+
+static inline bool port_path_matches(uint16_t spec, uint16_t path) {
+    return (((spec & 0xF000) == 0) || ((spec & 0xF000) == (path & 0xF000))) &&
+           (((spec & 0x0FF0) == 0) || ((spec & 0x0FF0) == (path & 0x0FF0))) &&
+           (((spec & 0x000F) == 0) || ((spec & 0x000F) == (path & 0x000F)));
+}
+
+// Older configs had a single hub port number (0 = any).
+static inline uint16_t legacy_hub_port_path(uint8_t hub_port) {
+    return (hub_port != 0) ? port_path(1, hub_port, 0, 0) : 0;
+}
+
 struct connected_device_t {
     uint8_t dev_addr;
-    uint8_t hub_port;  // 0 if not on a hub port
+    uint16_t port;  // port path without the interface
     uint16_t vid;
     uint16_t pid;
 };
@@ -257,6 +276,17 @@ struct __attribute__((packed)) mapping_config11_t {
     uint8_t layer_mask;
     uint8_t flags;
     uint8_t hub_ports = 0;
+};
+
+// A mapping as the config holds it (mapping_config11_t is how older configs had them).
+struct __attribute__((packed)) mapping_config_t {
+    uint32_t target_usage;
+    uint32_t source_usage;
+    int32_t scaling;  // * 1000
+    uint8_t layer_mask;
+    uint8_t flags;
+    uint16_t source_port = 0;  // port_path(), 0 = any
+    uint16_t target_port = 0;
 };
 
 struct __attribute__((packed)) config_version_t {
@@ -385,12 +415,13 @@ struct __attribute__((packed)) monitor_t {
 struct __attribute__((packed)) monitor_report_item_t {
     uint32_t usage;
     int32_t value;
-    uint8_t hub_port;
+    uint16_t port;  // port_path()
 };
 
 struct __attribute__((packed)) monitor_report_t {
     uint8_t report_id;
-    monitor_report_item_t items[7];
+    monitor_report_item_t items[6];
+    uint8_t padding[3];  // the report is 64 bytes
 };
 
 struct __attribute__((packed)) uint16_val_t {

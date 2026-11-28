@@ -10,6 +10,7 @@ const CONFIG_SIZE = 32;
 // Version of the JSON config file format, of the legacy config protocol and the
 // Config message's config_version.
 const CONFIG_VERSION = 19;
+const ANY_PORT = '0.0.0.0';
 const VENDOR_ID = 0xCAFE;
 const PRODUCT_ID = 0xBAF2;
 const DEFAULT_UNMAPPED_PASSTHROUGH_LAYER_MASK = 0xFF;
@@ -25,7 +26,6 @@ const STATUS_DECODE_ERROR = 6;
 const NLAYERS = 8;
 const NMACROS = 32;
 const NEXPRESSIONS = 8;
-const HUB_PORT_NONE = 255;
 
 const LAYERS_USAGE_PAGE = 0xFFF10000;
 const EXPR_USAGE_PAGE = 0xFFF30000;
@@ -133,8 +133,8 @@ let config = {
         'tap': false,
         'hold': false,
         'scaling': DEFAULT_SCALING,
-        'source_port': 0,
-        'target_port': 0,
+        'source_port': ANY_PORT,
+        'target_port': ANY_PORT,
     }],
     macros: [
         [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [],
@@ -397,8 +397,8 @@ function config_from_pb(c, pb) {
             'sticky': m.sticky,
             'tap': m.tap,
             'hold': m.hold,
-            'source_port': m.source_port,
-            'target_port': m.target_port,
+            'source_port': port_path_to_string(m.source_port),
+            'target_port': port_path_to_string(m.target_port),
         })),
         'macros': macros,
         'expressions': expressions,
@@ -428,8 +428,8 @@ function config_to_pb(cfg) {
                 'sticky': m['sticky'],
                 'tap': m['tap'],
                 'hold': m['hold'],
-                'source_port': m['source_port'],
-                'target_port': m['target_port'],
+                'source_port': port_string_to_path(m['source_port']),
+                'target_port': port_string_to_path(m['target_port']),
             };
             if (m['scaling'] != DEFAULT_SCALING) {
                 mapping['scaling'] = m['scaling'];
@@ -711,6 +711,15 @@ function set_ui_state() {
         // set it to false to preserve previous behavior.
         config['normalize_gamepad_inputs'] = false;
     }
+    if (config['version'] < 19) {
+        // Ports were a hub port number: a first level hub port on root port 1.
+        for (const mapping of config['mappings']) {
+            for (const field of ['source_port', 'target_port']) {
+                const port = mapping[field];
+                mapping[field] = (port > 0) ? '1.' + port + '.0.0' : ANY_PORT;
+            }
+        }
+    }
     if (config['version'] < CONFIG_VERSION) {
         config['version'] = CONFIG_VERSION;
     }
@@ -723,13 +732,57 @@ function set_ui_state() {
     setup_usages_modals();
 }
 
-function set_port_badge(button_element, port) {
+// Ports are root port.hub port.second level hub port.interface (USB interface number + 1)
+// in the UI and in files, and a 16-bit number (4 bits each) in the Config message.
+// 0 as the root port or interface means all of them, 0 as both hub ports means any.
+function port_string_to_path(port) {
+    const parts = String(port).split('.').map((x) => parseInt(x, 10) || 0);
+    while (parts.length < 4) {
+        parts.push(0);
+    }
+    return ((parts[0] & 15) << 12) | ((parts[1] & 15) << 8) | ((parts[2] & 15) << 4) | (parts[3] & 15);
+}
+
+function port_path_parts(path) {
+    return [(path >> 12) & 15, (path >> 8) & 15, (path >> 4) & 15, path & 15];
+}
+
+function port_path_to_string(path) {
+    return port_path_parts(path).join('.');
+}
+
+// Mappings just show the (first level) hub port when that's all any of them say.
+function ports_are_simple() {
+    return config['mappings'].every((m) => ['source_port', 'target_port'].every((field) => {
+        const path = port_string_to_path(m[field]);
+        return ((path & 0xFF) == 0) && ((path >> 12) <= 1);
+    }));
+}
+
+function port_badge_text(port, simple) {
+    const path = port_string_to_path(port);
+    if (simple) {
+        return ((path >> 8) & 15) == 0 ? '' : String((path >> 8) & 15);
+    }
+    return path == 0 ? '' : port_path_to_string(path);
+}
+
+function set_port_badge(button_element, port, simple = ports_are_simple()) {
     const port_badge = button_element.querySelector('.hub_port_badge');
-    port_badge.innerText = port;
-    if (port == 0) {
-        port_badge.classList.add('d-none');
-    } else {
-        port_badge.classList.remove('d-none');
+    const text = port_badge_text(port, simple);
+    port_badge.innerText = text;
+    port_badge.title = (port_string_to_path(port) == 0) ? '' : 'Port ' + port_path_to_string(port_string_to_path(port));
+    port_badge.classList.toggle('d-none', text == '');
+}
+
+// Whether badges show just the hub port can change with one mapping's port.
+function update_port_badges() {
+    const simple = ports_are_simple();
+    for (const row of document.getElementById('mappings').children) {
+        if (row.mapping !== undefined) {
+            set_port_badge(row.querySelector('.source_button'), row.mapping['source_port'], simple);
+            set_port_badge(row.querySelector('.target_button'), row.mapping['target_port'], simple);
+        }
     }
 }
 
@@ -737,6 +790,7 @@ function add_mapping(mapping) {
     const template = document.getElementById("mapping_template");
     const container = document.getElementById("mappings");
     const clone = template.content.cloneNode(true).firstElementChild;
+    clone.mapping = mapping;
     clone.querySelector(".delete_button").addEventListener("click", delete_mapping(mapping, clone));
     const sticky_checkbox = clone.querySelector(".sticky_checkbox");
     sticky_checkbox.checked = mapping['sticky'];
@@ -968,6 +1022,7 @@ function delete_mapping(mapping, element) {
     return function () {
         config['mappings'] = config['mappings'].filter(x => x !== mapping);
         document.getElementById("mappings").removeChild(element);
+        update_port_badges();
     };
 }
 
@@ -1098,16 +1153,19 @@ function show_usage_modal(mapping_, source_or_target, element_) {
             if (source_or_target == "target") {
                 hub_port_container.querySelectorAll('.hub_port_inputs').forEach((x) => x.classList.remove('d-none'));
             }
-            const hub_port_dropdown = hub_port_container.querySelector('.hub_port_dropdown');
-            const clone = hub_port_dropdown.cloneNode(true);
-            hub_port_dropdown.parentElement.replaceChild(clone, hub_port_dropdown); // to clear existing event listeners
-            clone.value = mapping_[source_or_target + '_port'];
-            clone.addEventListener("change", function () {
-                const mapping = modal_return_mapping;
-                const element = modal_return_element.querySelector('.' + source_or_target + '_button');
-                const hub_port = parseInt(clone.value, 10)
-                set_port_badge(element, hub_port);
-                mapping[source_or_target + '_port'] = hub_port;
+            const parts = port_path_to_string(port_string_to_path(mapping_[source_or_target + '_port'])).split('.');
+            const dropdowns = [...hub_port_container.querySelectorAll('.hub_port_dropdown')].map((dropdown) => {
+                const clone = dropdown.cloneNode(true);
+                dropdown.parentElement.replaceChild(clone, dropdown); // to clear existing event listeners
+                return clone;
+            });
+            dropdowns.forEach((dropdown, i) => {
+                dropdown.value = parts[i];
+                dropdown.addEventListener("change", function () {
+                    const mapping = modal_return_mapping;
+                    mapping[source_or_target + '_port'] = dropdowns.map((d) => d.value).join('.');
+                    update_port_badges();
+                });
             });
         }
         modal_.show();
@@ -1123,8 +1181,8 @@ function add_empty_mapping(source_usage = '0x00000000') {
         'tap': false,
         'hold': false,
         'scaling': DEFAULT_SCALING,
-        'source_port': 0,
-        'target_port': 0,
+        'source_port': ANY_PORT,
+        'target_port': ANY_PORT,
     };
     config['mappings'].push(new_mapping);
     add_mapping(new_mapping);
@@ -1561,19 +1619,20 @@ function input_report_received(event) {
         document.querySelectorAll('.monitor_row').forEach((element) => {
             element.classList.remove('bg-light');
         });
-        for (let i = 0; i < 7; i++) {
-            const usage = "0x" + event.data.getUint32(i * 9, true).toString(16).padStart(8, "0");
-            const value = event.data.getInt32(i * 9 + 4, true);
-            const hub_port = event.data.getUint8(i * 9 + 8);
+        // Six items: usage (4 bytes), value (4), port path (2).
+        for (let i = 0; i < 6; i++) {
+            const usage = "0x" + event.data.getUint32(i * 10, true).toString(16).padStart(8, "0");
+            const value = event.data.getInt32(i * 10 + 4, true);
+            const port = event.data.getUint16(i * 10 + 8, true);
             if (usage != 0) {
-                update_monitor_ui(usage, value, hub_port);
+                update_monitor_ui(usage, value, port);
             }
         }
     }
 }
 
-function update_monitor_ui(usage, value, hub_port) {
-    const element_id = 'monitor_usage_' + usage + '_' + hub_port;
+function update_monitor_ui(usage, value, port) {
+    const element_id = 'monitor_usage_' + usage + '_' + port;
     let element = document.getElementById(element_id);
     if (element == null) {
         const template = document.getElementById("monitor_template");
@@ -1581,8 +1640,9 @@ function update_monitor_ui(usage, value, hub_port) {
         element = template.content.cloneNode(true).firstElementChild;
         element.querySelector('.monitor_usage .usage_label').innerText = usage;
         const port_badge = element.querySelector('.monitor_usage .hub_port_badge');
-        port_badge.innerText = hub_port;
-        if ((hub_port == 0) || (hub_port == HUB_PORT_NONE)) {
+        port_badge.innerText = port_path_to_string(port);
+        port_badge.title = 'Port ' + port_path_to_string(port);
+        if (port == 0) {
             port_badge.classList.add('d-none');
         } else {
             port_badge.classList.remove('d-none');
@@ -1597,7 +1657,7 @@ function update_monitor_ui(usage, value, hub_port) {
 
     element.querySelector('.monitor_last_value').innerText = value;
     element.classList.add('bg-light');
-    const key = usage + '_' + hub_port;
+    const key = usage + '_' + port;
     if (!(key in monitor_min_val) || (value < monitor_min_val[key])) {
         monitor_min_val[key] = value;
         element.querySelector('.monitor_min_value').innerText = value;
@@ -1650,10 +1710,12 @@ function show_connected_devices() {
             element.append(', ');
         }
         if (d.port != 0) {
+            // root port.hub port.second level hub port (the interface varies)
+            const port = port_path_parts(d.port).slice(0, 3).join('.');
             const badge = document.createElement('span');
             badge.className = 'badge bg-info rounded-pill me-1';
-            badge.innerText = d.port;
-            badge.title = 'Port ' + d.port;
+            badge.innerText = port;
+            badge.title = 'Port ' + port;
             element.append(badge);
         }
         element.append(d.vendor_id.toString(16).padStart(4, '0') + ':' + d.product_id.toString(16).padStart(4, '0'));

@@ -134,7 +134,7 @@ static bool encode_usage_ranges(pb_ostream_t* stream, const pb_field_t* field, v
 static bool encode_connected_devices(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
     for (auto const& device : get_connected_devices()) {
         hid_remapper_ConnectedDevice d = hid_remapper_ConnectedDevice_init_zero;
-        d.port = device.hub_port;
+        d.port = device.port;
         d.vendor_id = device.vid;
         d.product_id = device.pid;
         if (!pb_encode_tag_for_field(stream, field) ||

@@ -577,28 +577,29 @@
                 </div>
                 <div class="modal-body" style="overflow-y: scroll;">
                     <div class="row hub_port_container">
-                        <div class="col-auto">
-                            <label for="source_port_dropdown" class="col-form-label">Port</label>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="source_port_root" class="col-form-label">Root port</label>
                         </div>
-                        <div class="col-auto">
-                            <select class="form-select hub_port_dropdown" id="source_port_dropdown">
-                                <option value="0">all</option>
-                                <option value="1">1</option>
-                                <option value="2">2</option>
-                                <option value="3">3</option>
-                                <option value="4">4</option>
-                                <option value="5">5</option>
-                                <option value="6">6</option>
-                                <option value="7">7</option>
-                                <option value="8">8</option>
-                                <option value="9">9</option>
-                                <option value="10">10</option>
-                                <option value="11">11</option>
-                                <option value="12">12</option>
-                                <option value="13">13</option>
-                                <option value="14">14</option>
-                                <option value="15">15</option>
-                            </select>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="source_port_root"><option value="0">all</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="source_port_hub1" class="col-form-label">Hub port</label>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="source_port_hub1"><option value="0">any</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="source_port_hub2" class="col-form-label">2nd hub port</label>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="source_port_hub2"><option value="0">any</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="source_port_itf" class="col-form-label">Interface</label>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="source_port_itf"><option value="0">all</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
                         </div>
                         <div class="col">
                         </div>
@@ -645,27 +646,28 @@
                 <div class="modal-body" style="overflow-y: scroll;">
                     <div class="row hub_port_container">
                         <div class="col-auto hub_port_inputs">
-                            <label for="target_port_dropdown" class="col-form-label">Port</label>
+                            <label for="target_port_root" class="col-form-label">Root port</label>
                         </div>
                         <div class="col-auto hub_port_inputs">
-                            <select class="form-select hub_port_dropdown" id="target_port_dropdown">
-                                <option value="0">all</option>
-                                <option value="1">1</option>
-                                <option value="2">2</option>
-                                <option value="3">3</option>
-                                <option value="4">4</option>
-                                <option value="5">5</option>
-                                <option value="6">6</option>
-                                <option value="7">7</option>
-                                <option value="8">8</option>
-                                <option value="9">9</option>
-                                <option value="10">10</option>
-                                <option value="11">11</option>
-                                <option value="12">12</option>
-                                <option value="13">13</option>
-                                <option value="14">14</option>
-                                <option value="15">15</option>
-                            </select>
+                            <select class="form-select hub_port_dropdown" id="target_port_root"><option value="0">all</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="target_port_hub1" class="col-form-label">Hub port</label>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="target_port_hub1"><option value="0">any</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="target_port_hub2" class="col-form-label">2nd hub port</label>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="target_port_hub2"><option value="0">any</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <label for="target_port_itf" class="col-form-label">Interface</label>
+                        </div>
+                        <div class="col-auto hub_port_inputs">
+                            <select class="form-select hub_port_dropdown" id="target_port_itf"><option value="0">all</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
                         </div>
                         <div class="col">
                         </div>

@@ -14,6 +14,7 @@
 #include "interval_override.h"
 #include "out_report.h"
 #include "remapper.h"
+#include "usb_host_port.h"
 #include "tick.h"
 
 static bool __no_inline_not_in_flash_func(manual_sof)(repeating_timer_t* rt) {
@@ -98,33 +99,16 @@ void interval_override_updated() {
 void flash_b_side() {
 }
 
-uint8_t get_hub_port(uint8_t dev_addr) {
-    tuh_bus_info_t bus_info;
-    tuh_bus_info_get(dev_addr, &bus_info);
-    // Devices plugged directly into one of the PIO-USB ports (rhport 1, 2, ...)
-    // get hub_port 1, 2, ..., as if they were plugged into a hub.
-#ifdef HW_PIN_OVERRIDES
-    if ((hw_effective.usb_port_count > 1) && (bus_info.hub_addr == 0)) {
-        return bus_info.rhport;
-    }
-#elif defined(PICO_DEFAULT_PIO_USB_DP_PIN2)
-    if (bus_info.hub_addr == 0) {
-        return bus_info.rhport;
-    }
-#endif
-    return bus_info.hub_port;
-}
-
-void descriptor_received_callback(uint16_t vendor_id, uint16_t product_id, const uint8_t* report_descriptor, int len, uint16_t interface, uint8_t hub_port, uint8_t itf_num) {
+void descriptor_received_callback(uint16_t vendor_id, uint16_t product_id, const uint8_t* report_descriptor, int len, uint16_t interface, uint16_t port, uint8_t itf_num) {
     parse_descriptor(vendor_id, product_id, report_descriptor, len, interface, itf_num);
 
-    device_connected_callback(interface, vendor_id, product_id, hub_port);
+    device_connected_callback(interface, vendor_id, product_id, port | usb_interface_port(itf_num));
 }
 
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len) {
     printf("tuh_hid_mount_cb\n");
 
-    uint8_t hub_port = get_hub_port(dev_addr);
+    uint16_t port = usb_device_port(dev_addr);
 
     uint16_t vid;
     uint16_t pid;
@@ -134,7 +118,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
     tuh_hid_itf_get_info(dev_addr, instance, &itf_info);
     uint8_t itf_num = itf_info.desc.bInterfaceNumber;
 
-    descriptor_received_callback(vid, pid, desc_report, desc_len, (uint16_t) (dev_addr << 8) | instance, hub_port, itf_num);
+    descriptor_received_callback(vid, pid, desc_report, desc_len, (uint16_t) (dev_addr << 8) | instance, port, itf_num);
 
     tuh_hid_receive_report(dev_addr, instance);
 }
@@ -168,7 +152,7 @@ void tuh_midi_mount_cb(uint8_t idx, const tuh_midi_mount_cb_t* mount_cb_data) {
     uint16_t vid;
     uint16_t pid;
     tuh_vid_pid_get(dev_addr, &vid, &pid);
-    midi_device_connected(dev_addr, vid, pid, get_hub_port(dev_addr));
+    midi_device_connected(dev_addr, vid, pid, usb_device_port(dev_addr) | usb_interface_port(mount_cb_data->bInterfaceNumber));
 }
 
 void tuh_midi_umount_cb(uint8_t idx) {

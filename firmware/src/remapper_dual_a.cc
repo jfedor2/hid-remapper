@@ -35,7 +35,7 @@ bool serial_callback(const uint8_t* data, uint16_t len) {
         case DualCommand::DEVICE_CONNECTED: {
             device_connected_t* msg = (device_connected_t*) data;
             parse_descriptor(msg->vid, msg->pid, msg->report_descriptor, len - sizeof(device_connected_t), (uint16_t) (msg->dev_addr << 8) | msg->interface, msg->itf_num);
-            device_connected_callback((uint16_t) (msg->dev_addr << 8) | msg->interface, msg->vid, msg->pid, msg->hub_port);
+            device_connected_callback((uint16_t) (msg->dev_addr << 8) | msg->interface, msg->vid, msg->pid, msg->port);
             break;
         }
         case DualCommand::DEVICE_DISCONNECTED: {
@@ -73,7 +73,7 @@ bool serial_callback(const uint8_t* data, uint16_t len) {
         }
         case DualCommand::MIDI_CONNECTED: {
             midi_connected_t* msg = (midi_connected_t*) data;
-            midi_device_connected(msg->dev_addr, msg->vid, msg->pid, msg->hub_port);
+            midi_device_connected(msg->dev_addr, msg->vid, msg->pid, msg->port);
             break;
         }
         case DualCommand::MIDI_DISCONNECTED: {
