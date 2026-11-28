@@ -135,12 +135,20 @@ enum class Op : int8_t {
 // What something reads as an input: the states of all device interfaces that have
 // it, or for inputs that don't come from devices (expressions, registers, GPIO, ADC,
 // tap/hold/sticky states) a single state of our own. offset/count into input_refs.
+// How a list's value comes from several devices' states.
+enum class Merge : uint8_t {
+    SUM = 0,  // neutral plus the sum of the deviations from it (stick axes, relative inputs, ...)
+    MAX = 1,  // the largest one (triggers)
+    ANY = 2,  // 1 if any of them is non-zero (buttons)
+};
+
 // neutral is the value at rest, what the list reads when it's empty and what the
 // devices' deviations are added up from.
 struct input_list_t {
     uint16_t offset = 0;
     uint16_t count = 0;
-    int32_t neutral = 0;
+    int16_t neutral = 0;
+    Merge merge = Merge::SUM;
 };
 
 struct expr_elem_t {

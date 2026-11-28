@@ -421,8 +421,14 @@ static void free_state_slot(int32_t* slot) {
 }
 
 // What device inputs are at rest, unless the device says otherwise (see input_neutral()).
-static int32_t default_neutral(uint32_t usage) {
+static int16_t default_neutral(uint32_t usage) {
     return ((usage == 0x00010030) || (usage == 0x00010031) || (usage == 0x00010032) || (usage == 0x00010035)) ? 128 : 0;
+}
+
+// Triggers from several devices give the one that's pressed the most. Everything else
+// adds up (or for lists only buttons feed, see update_their_descriptor_derivates(), is 0/1).
+static Merge default_merge(uint32_t usage) {
+    return ((usage == 0x00010033) || (usage == 0x00010034) || (usage == 0x000200C4) || (usage == 0x000200C5)) ? Merge::MAX : Merge::SUM;
 }
 
 // Inputs that don't come from devices have a single state of our own:
@@ -459,6 +465,7 @@ static input_list_t* assign_input_list(uint32_t usage, uint8_t hub_port, bool ra
         input_refs.push_back(state);
     } else {
         list.neutral = default_neutral(usage);
+        list.merge = default_merge(usage);
     }
     return &input_lists.emplace(key, list).first->second;
 }
@@ -507,19 +514,39 @@ inline int32_t* get_state_ptr(uint32_t usage, uint8_t hub_port, bool raw = false
     return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset] : NULL;
 }
 
-// The input's value: with several devices that have it, the sum of their
-// deviations from neutral (for buttons, how many have it pressed); with none, neutral.
-// prev = PREV_STATE_OFFSET gives the value from the previous frame.
+// The input's value: with several devices that have it, merged as the list says;
+// with none, neutral. prev = PREV_STATE_OFFSET gives the value from the previous frame.
 static inline int32_t input_value(const input_list_t* list, uint32_t prev = 0) {
     int32_t* const* state = input_refs.data() + list->offset;
     if (list->count == 1) {
         return state[0][prev];
     }
-    int32_t value = list->neutral;
-    for (uint16_t i = 0; i < list->count; i++) {
-        value += state[i][prev] - list->neutral;
+    if (list->count == 0) {
+        return list->neutral;
     }
-    return value;
+    switch (list->merge) {
+        case Merge::MAX: {
+            int32_t value = state[0][prev];
+            for (uint16_t i = 1; i < list->count; i++) {
+                value = std::max(value, state[i][prev]);
+            }
+            return value;
+        }
+        case Merge::ANY:
+            for (uint16_t i = 0; i < list->count; i++) {
+                if (state[i][prev] != 0) {
+                    return 1;
+                }
+            }
+            return 0;
+        default: {
+            int32_t value = list->neutral;
+            for (uint16_t i = 0; i < list->count; i++) {
+                value += state[i][prev] - list->neutral;
+            }
+            return value;
+        }
+    }
 }
 
 // For 32-bit float inputs, which can't be added up: the first device's value.
@@ -2256,6 +2283,7 @@ void update_their_descriptor_derivates() {
         list.offset = 0;
         list.count = 0;
         list.neutral = is_own_input(key) ? 0 : default_neutral(key & 0xFFFFFFFF);
+        list.merge = is_own_input(key) ? Merge::SUM : default_merge(key & 0xFFFFFFFF);
     }
     std::vector<int32_t*> new_refs;
     new_refs.reserve(refs.size());
@@ -2264,6 +2292,12 @@ void update_their_descriptor_derivates() {
             pending.list->offset = new_refs.size();
             // Devices whose inputs we add up should agree on this; if they don't, the first one wins.
             pending.list->neutral = pending.neutral;
+            // Lists that only buttons feed are 0/1.
+            if (pending.list->merge == Merge::SUM) {
+                pending.list->merge = pending.binary ? Merge::ANY : Merge::SUM;
+            }
+        } else if (!pending.binary && (pending.list->merge == Merge::ANY)) {
+            pending.list->merge = Merge::SUM;
         }
         new_refs.push_back(pending.state);
         pending.list->count++;
