@@ -90,7 +90,7 @@ struct usage_usage_def_t {
 
 enum class Op : int8_t {
     PUSH = 0,
-    PUSH_USAGE = 1,
+    PUSH_HEX = 1,  // a value as is, written in hex (usages in older configs)
     INPUT_STATE = 2,
     ADD = 3,
     MUL = 4,
@@ -144,7 +144,18 @@ enum class Op : int8_t {
     PREV_INPUT_STATE_SCALED = 52,
     DEADZONE = 53,
     DEADZONE2 = 54,
+    PUSH_USAGE = 55,  // a usage, as is
 };
+
+// PUSH, PUSH_HEX and PUSH_USAGE are followed by a value. PUSH_HEX and PUSH_USAGE push it
+// as is, along with the top-level collection that the input state ops should read it from.
+inline bool op_has_operand(Op op) {
+    return (op == Op::PUSH) || (op == Op::PUSH_HEX) || (op == Op::PUSH_USAGE);
+}
+
+inline bool op_pushes_usage(Op op) {
+    return (op == Op::PUSH_HEX) || (op == Op::PUSH_USAGE);
+}
 
 // What something reads as an input: the states of all device interfaces that have
 // it, or for inputs that don't come from devices (expressions, registers, GPIO, ADC,
@@ -167,7 +178,7 @@ struct input_list_t {
 
 struct expr_elem_t {
     Op op;
-    uint8_t tlc = 0;  // for PUSH_USAGE: the usage's top-level collection, intern_tlc(); 0 = any
+    uint8_t tlc = 0;  // for op_pushes_usage(): the usage's top-level collection, intern_tlc(); 0 = any
     uint32_t val = 0;
     const input_list_t* input = NULL;
 };

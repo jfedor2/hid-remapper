@@ -43,7 +43,7 @@ const SET_MONITOR_ENABLED = 22;
 
 const ops = {
     "PUSH": 0,
-    "PUSH_USAGE": 1,
+    "PUSH_HEX": 1,
     "INPUT_STATE": 2,
     "ADD": 3,
     "MUL": 4,
@@ -97,6 +97,7 @@ const ops = {
     "PREV_INPUT_STATE_SCALED": 52,
     "DEADZONE": 53,
     "DEADZONE2": 54,
+    "PUSH_USAGE": 55,
 };
 
 const opcodes = Object.fromEntries(Object.entries(ops).map(([key, value]) => [value, key]));
@@ -335,10 +336,25 @@ function hex(value, digits) {
     return '0x' + (value >>> 0).toString(16).padStart(digits, '0');
 }
 
-// Source usages can say which top-level collection the input has to be in: then they're
-// "0x" + collection (usage page << 16 | usage) + usage, 16 hex digits. With the usual
-// 8 digits it's any collection.
+// Usages can say which top-level collection they're in: then they're "0x" + collection
+// (usage page << 16 | usage) + usage, 16 hex digits. With the usual 8 digits it's any
+// collection. That's how the UI keeps them; JSON files and expressions have them as
+// usage_text(): collection page:id:usage page:id, or page:id without a collection.
+const USAGE_TEXT_RE = /^[0-9a-f]{1,4}:[0-9a-f]{1,4}(:[0-9a-f]{1,4}:[0-9a-f]{1,4})?$/i;
+const USAGE_HEX_RE = /^0x[0-9a-f]{1,16}$/i;
+
+function is_usage(text) {
+    return USAGE_TEXT_RE.test(text) || USAGE_HEX_RE.test(text);
+}
+
 function split_usage(usage) {
+    if (USAGE_TEXT_RE.test(usage)) {
+        const parts = usage.split(':').map((x) => parseInt(x, 16));
+        const join = (page, id) => ((page << 16) | id) >>> 0;
+        return (parts.length == 4) ?
+            { tlc: join(parts[0], parts[1]), usage: join(parts[2], parts[3]) } :
+            { tlc: 0, usage: join(parts[0], parts[1]) };
+    }
     const digits = String(usage).replace(/^0x/i, '');
     if (digits.length > 8) {
         return { tlc: parseInt(digits.slice(0, -8), 16) >>> 0, usage: parseInt(digits.slice(-8), 16) >>> 0 };
@@ -386,6 +402,7 @@ function config_from_pb(c, pb) {
         throw new Error('The configuration on the device is from a newer version of HID Remapper. Use a newer version of the configuration tool.');
     }
     const push = pb.ExprOp.values.PUSH;
+    const push_hex = pb.ExprOp.values.PUSH_HEX;
     const push_usage = pb.ExprOp.values.PUSH_USAGE;
 
     let macros = Array.from({ length: NMACROS }, () => []);
@@ -407,9 +424,10 @@ function config_from_pb(c, pb) {
             if (op == push) {
                 return (expression.operands[operand++] | 0).toString();
             }
-            if (op == push_usage) {
+            if ((op == push_hex) || (op == push_usage)) {
                 const collection = expression.operand_collections?.[usage_operand++] ?? 0;
-                return join_usage(collection, expression.operands[operand++]);
+                const usage = join_usage(collection, expression.operands[operand++]);
+                return (op == push_usage) ? usage_text(usage) : usage;
             }
             return opcodes[op].toLowerCase();
         }).join(' ');
@@ -506,10 +524,10 @@ function config_to_pb(cfg) {
                     'index': i,
                     'ops': elems.map((elem) => elem[0]),
                     'operands': elems
-                        .filter((elem) => [ops['PUSH'], ops['PUSH_USAGE']].includes(elem[0]))
+                        .filter((elem) => [ops['PUSH'], ops['PUSH_HEX'], ops['PUSH_USAGE']].includes(elem[0]))
                         .map((elem) => elem[1] >>> 0),
                 };
-                const collections = elems.filter((elem) => elem[0] == ops['PUSH_USAGE']).map((elem) => elem[2] ?? 0);
+                const collections = elems.filter((elem) => [ops['PUSH_HEX'], ops['PUSH_USAGE']].includes(elem[0])).map((elem) => elem[2] ?? 0);
                 if (collections.some((c) => c != 0)) {
                     expression['operand_collections'] = collections;
                 }
@@ -665,7 +683,7 @@ function set_macros_ui_state() {
                 const item_element = add_macro_item(entry_element);
                 const usage_button_element = item_element.querySelector('.macro_item_usage');
                 usage_button_element.querySelector('.button_label').innerText = readable_target_usage_name(item);
-                usage_button_element.title = short_usage_hex(item);
+                usage_button_element.title = usage_text(item);
                 usage_button_element.setAttribute('data-hid-usage', item);
             }
             if (entry.length == 0) {
@@ -691,8 +709,11 @@ function set_macro_previews() {
 
 function set_expressions_ui_state() {
     const json_to_ui = function (op) {
-        if (op.toLowerCase().startsWith('0x')) {
+        if (USAGE_HEX_RE.test(op)) {
             return op;
+        }
+        if (USAGE_TEXT_RE.test(op)) {
+            return usage_text(op);
         }
         if (/^[0-9-]/.test(op)) {
             return (parseInt(op, 10) / 1000).toString();
@@ -889,13 +910,13 @@ function add_mapping(mapping) {
     source_button.querySelector('.button_label').innerText =
         'source_name' in mapping ? mapping['source_name'] : readable_usage_name(mapping['source_usage']);
     source_button.setAttribute('data-hid-usage', mapping['source_usage']);
-    source_button.title = short_usage_hex(mapping['source_usage']);
+    source_button.title = usage_text(mapping['source_usage']);
     source_button.addEventListener("click", show_usage_modal(mapping, 'source', clone));
     set_port_badge(source_button, mapping['source_port']);
     const target_button = clone.querySelector(".target_button");
     target_button.querySelector('.button_label').innerText = readable_target_usage_name(mapping['target_usage']);
     target_button.setAttribute('data-hid-usage', mapping['target_usage']);
-    target_button.title = short_usage_hex(mapping['target_usage']);
+    target_button.title = usage_text(mapping['target_usage']);
     target_button.addEventListener("click", show_usage_modal(mapping, 'target', clone));
     set_port_badge(target_button, mapping['target_port']);
     container.appendChild(clone);
@@ -906,10 +927,38 @@ function add_mapping(mapping) {
     }
 }
 
+// The UI keeps usages as hex (see split_usage()), JSON files have them as usage_text().
+function convert_usages(cfg, convert) {
+    const convert_if_usage = (usage) => is_usage(String(usage)) ? convert(String(usage)) : usage;
+    for (const mapping of cfg['mappings'] ?? []) {
+        mapping['source_usage'] = convert_if_usage(mapping['source_usage']);
+        mapping['target_usage'] = convert_if_usage(mapping['target_usage']);
+    }
+    if (Array.isArray(cfg['macros'])) {
+        cfg['macros'] = cfg['macros'].map((macro) => macro.map((entry) => entry.map(convert_if_usage)));
+    }
+    for (const quirk of cfg['quirks'] ?? []) {
+        quirk['usage'] = convert_if_usage(quirk['usage']);
+    }
+    return cfg;
+}
+
+function config_to_json(cfg) {
+    return convert_usages(structuredClone(cfg), usage_text);
+}
+
+function config_from_json(cfg) {
+    const as_hex = (usage) => {
+        const split = split_usage(usage);
+        return join_usage(split.tlc, split.usage);
+    };
+    return convert_usages(cfg, as_hex);
+}
+
 function download_json() {
     clear_error();
     let element = document.createElement('a');
-    element.setAttribute('href', 'data:application/json,' + encodeURIComponent(JSON.stringify(config, null, 4)));
+    element.setAttribute('href', 'data:application/json,' + encodeURIComponent(JSON.stringify(config_to_json(config), null, 4)));
     element.setAttribute('download', 'hid-remapper-config.json');
 
     element.style.display = 'none';
@@ -957,7 +1006,7 @@ function file_uploaded() {
         try {
             const new_config = JSON.parse(e.target.result);
             check_json_version(new_config['version']);
-            config = new_config;
+            config = config_from_json(new_config);
             set_ui_state();
             validate_ui_expressions();
             switch_to_mappings_tab();
@@ -1145,11 +1194,14 @@ function expression_onchange(i) {
         if (op.startsWith('/*')) {
             return op;
         }
-        if (op.toLowerCase().startsWith('0x')) {
-            if (isNaN(parseInt(op, 16))) {
-                throw new Error('Invalid expression: "' + op + '"');
-            }
-            return op;
+        if (USAGE_HEX_RE.test(op)) {
+            return op.toLowerCase();
+        }
+        if (USAGE_TEXT_RE.test(op)) {
+            return usage_text(op);
+        }
+        if (/^0x|:/i.test(op)) {
+            throw new Error('Invalid expression: "' + op + '"');
         }
         if (/^[0-9-]/.test(op)) {
             const x = parseFloat(op);
@@ -1158,7 +1210,7 @@ function expression_onchange(i) {
             }
             return Math.round(x * 1000).toString();
         }
-        if ((op.toUpperCase() in ops) && !['PUSH', 'PUSH_USAGE'].includes(op.toUpperCase())) {
+        if ((op.toUpperCase() in ops) && !['PUSH', 'PUSH_HEX', 'PUSH_USAGE'].includes(op.toUpperCase())) {
             return op.toLowerCase();
         }
         throw new Error('Invalid expression: "' + op + '"');
@@ -1204,7 +1256,7 @@ function show_usage_modal(mapping_, source_or_target, element_) {
                 element.querySelector('.button_label').innerText =
                     source_or_target == "source" ? readable_usage_name(usage) : readable_target_usage_name(usage);
 
-                element.title = short_usage_hex(usage);
+                element.title = usage_text(usage);
 
                 if (source_or_target == "target") {
                     set_forced_layers(mapping, element.closest(".mapping_container"));
@@ -1299,7 +1351,7 @@ function setup_usage_modal(source_or_target) {
         for (const [usage, usage_def] of Object.entries(relevant_usages)) {
             let clone = template.content.cloneNode(true).firstElementChild;
             clone.innerText = usage_def['name'];
-            clone.title = short_usage_hex(usage);
+            clone.title = usage_text(usage);
             clone.setAttribute('data-hid-usage', usage);
             usage_classes[usage_def['class']].appendChild(clone);
         }
@@ -1322,7 +1374,7 @@ function setup_usage_modal(source_or_target) {
         if (!(usage_ in known_usages)) {
             let clone = template.content.cloneNode(true).firstElementChild;
             clone.innerText = readable_usage_name(usage_);
-            clone.title = short_usage_hex(usage_);
+            clone.title = usage_text(usage_);
             clone.setAttribute('data-hid-usage', usage_);
             usage_classes['extra'].appendChild(clone);
         }
@@ -1578,7 +1630,7 @@ function layer_list_to_mask(layers) {
     return layer_mask;
 }
 
-// Usages without a name show as short_usage_hex().
+// Usages without a name show as usage_text().
 function readable_usage_name(usage, default_to_hex = true) {
     if (usage in usages['source_tlc']) {
         return usages['source_tlc'][usage]['name'];
@@ -1587,11 +1639,12 @@ function readable_usage_name(usage, default_to_hex = true) {
     const name = (split.tlc != 0) ?
         base_usage_name(hex(split.usage, 8), tlc_input_labels(split.tlc)) :
         base_usage_name(usage, config['input_labels']);
-    return name || (default_to_hex ? short_usage_hex(usage) : '');
+    return name || (default_to_hex ? usage_text(usage) : '');
 }
 
 // "0x0001000500010035" -> "1:5:1:35" (collection page:id:usage page:id), "0x00090001" -> "9:1".
-function short_usage_hex(usage) {
+// How JSON files and expressions have usages.
+function usage_text(usage) {
     const split = split_usage(usage);
     const halves = (x) => [x >>> 16, x & 0xFFFF].map((h) => h.toString(16));
     return [...(split.tlc != 0 ? halves(split.tlc) : []), ...halves(split.usage)].join(':');
@@ -1686,9 +1739,9 @@ function switch_to_mappings_tab() {
 
 function expr_to_elems(expr) {
     const convert_elem = function (elem) {
-        if (elem.toLowerCase().startsWith('0x')) {
+        if (is_usage(elem)) {
             const usage = split_usage(elem);
-            return [ops["PUSH_USAGE"], usage.usage, usage.tlc];
+            return [ops[USAGE_HEX_RE.test(elem) ? "PUSH_HEX" : "PUSH_USAGE"], usage.usage, usage.tlc];
         }
         if (/^[0-9-]/.test(elem)) {
             return [ops["PUSH"], parseInt(elem, 10)];
@@ -1733,7 +1786,7 @@ function update_monitor_ui(usage, value, port) {
         const template = document.getElementById("monitor_template");
         const container = document.getElementById("monitor_container");
         element = template.content.cloneNode(true).firstElementChild;
-        element.querySelector('.monitor_usage .usage_label').innerText = short_usage_hex(usage);
+        element.querySelector('.monitor_usage .usage_label').innerText = usage_text(usage);
         const port_badge = element.querySelector('.monitor_usage .hub_port_badge');
         port_badge.innerText = port_path_to_string(port);
         if (port == 0) {

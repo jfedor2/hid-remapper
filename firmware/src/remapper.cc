@@ -153,7 +153,6 @@ uint8_t monitor_report_idx = 0;
 int32_t registers[NREGISTERS] = { 0 };
 std::vector<register_ptrs_t> register_ptrs;
 uint16_t port_register = 0;  // port_path() the input state ops read from, set with PORT
-uint8_t tlc_register = 0;     // top-level collection of the last PUSH_USAGE, for the input state ops
 
 uint64_t frame_counter = 0;
 
@@ -238,6 +237,7 @@ bool is_expr_valid(uint8_t expr) {
             case Op::EOL:
                 break;
             case Op::PUSH:
+            case Op::PUSH_HEX:
             case Op::PUSH_USAGE:
             case Op::AUTO_REPEAT:
             case Op::TIME:
@@ -793,7 +793,7 @@ void set_mapping_from_config() {
         if (is_ours(mapping.source_usage, source_tlc, EXPR_USAGE_PAGE)) {
             uint8_t expr = (mapping.source_usage & 0xFFFF) - 1;
             for (auto const& elem : expressions[expr]) {
-                if (elem.op == Op::PUSH_USAGE) {
+                if (op_pushes_usage(elem.op)) {
                     uint8_t elem_tlc = canonical_tlc(elem.val, elem.tlc);
                     mapped_on_layers[((uint64_t) elem_tlc << 32) | elem.val] |= layer_mask;
                     mapping_tlcs |= (uint64_t) 1 << elem_tlc;
@@ -1112,8 +1112,26 @@ static bool any_device_on(uint16_t port) {
     return false;
 }
 
+// What's on the expression stack: a number and, for usages, the top-level collection
+// (intern_tlc(); 0 = any) that the input state ops look for the input in. Everything else
+// only uses the number: what it computes has no collection, but ops that move or pick
+// values (dup, swap, ifte...) copy both.
+struct stack_value_t {
+    int32_t val;
+    uint32_t tlc;
+
+    stack_value_t& operator=(int32_t new_val) {
+        val = new_val;
+        tlc = 0;
+        return *this;
+    }
+    operator int32_t() const {
+        return val;
+    }
+};
+
 int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
-    static int32_t stack[STACK_SIZE];
+    static stack_value_t stack[STACK_SIZE];
     bool debug = false;
     int16_t ptr = -1;
     if (expr >= NEXPRESSIONS) {
@@ -1122,19 +1140,19 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
     if (!expression_valid[expr]) {
         return 0;
     }
-    tlc_register = 0;
     for (auto& elem : expressions[expr]) {
         switch (elem.op) {
             case Op::PUSH:
                 stack[++ptr] = elem.val;
                 break;
+            case Op::PUSH_HEX:
             case Op::PUSH_USAGE:
                 stack[++ptr] = elem.val;
-                tlc_register = elem.tlc;
+                stack[ptr].tlc = elem.tlc;
                 break;
             case Op::INPUT_STATE:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
@@ -1166,7 +1184,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::INPUT_STATE_BINARY:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input) * 1000 : 0;
                 break;
@@ -1217,7 +1235,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 if (elem.input == NULL) {
                     elem.input = get_derived_input(
                         (elem.op == Op::STICKY_STATE) ? STICKY : ((elem.op == Op::TAP_STATE) ? TAP : HOLD),
-                        stack[ptr], port_register, tlc_register);
+                        stack[ptr], port_register, stack[ptr].tlc);
                     if (elem.input == NULL) {
                         elem.input = &no_derived_input;
                     }
@@ -1237,13 +1255,13 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::PREV_INPUT_STATE:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_BINARY:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
@@ -1264,16 +1282,16 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
             }
             case Op::SQRT:
                 if (stack[ptr] >= 0) {
-                    stack[ptr] = sqrt(stack[ptr]) * 31.622776601683793;
+                    stack[ptr] = sqrt(stack[ptr].val) * 31.622776601683793;
                 }
                 break;
             case Op::ATAN2:
-                stack[ptr - 1] = atan2(stack[ptr - 1], stack[ptr]) * 57295.779513;  // result in degrees
+                stack[ptr - 1] = atan2(stack[ptr - 1].val, stack[ptr].val) * 57295.779513;  // result in degrees
                 ptr--;
                 break;
             case Op::ROUND:
-                stack[ptr] += 500;
-                stack[ptr] -= ((stack[ptr] % 1000) + 1000) % 1000;
+                stack[ptr] = stack[ptr] + 500;
+                stack[ptr] = stack[ptr] - ((stack[ptr] % 1000) + 1000) % 1000;
                 break;
             case Op::PORT:
                 // A port_path(), or 1-15 as older configs had it (a hub port number).
@@ -1291,13 +1309,13 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::INPUT_STATE_FP32:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input) : 0;
                 break;
             case Op::PREV_INPUT_STATE_FP32:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input, PREV_STATE_OFFSET) : 0;
                 break;
@@ -1322,7 +1340,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 ptr--;
                 break;
             case Op::SWAP: {
-                int32_t tmp = stack[ptr - 1];
+                stack_value_t tmp = stack[ptr - 1];
                 stack[ptr - 1] = stack[ptr];
                 stack[ptr] = tmp;
                 break;
@@ -1348,7 +1366,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::PRINT_IF:
                 if (stack[ptr] != 0) {
-                    printf("%ld\n", stack[ptr - 1]);
+                    printf("%ld\n", (long) stack[ptr - 1].val);
                 }
                 ptr -= 2;
                 break;
@@ -1364,13 +1382,13 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::INPUT_STATE_SCALED:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_SCALED:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
@@ -1390,7 +1408,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                     if (stack[ptr - 2] > 255) {
                         stack[ptr - 2] = 255;
                     }
-                    stack[ptr - 2] *= 1000;
+                    stack[ptr - 2] = stack[ptr - 2] * 1000;
                     stack[ptr - 1] = 128 + y * 128 * (radius - deadzone_radius) / (radius * (128 - deadzone_radius));
                     if (stack[ptr - 1] < 0) {
                         stack[ptr - 1] = 0;
@@ -1398,7 +1416,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                     if (stack[ptr - 1] > 255) {
                         stack[ptr - 1] = 255;
                     }
-                    stack[ptr - 1] *= 1000;
+                    stack[ptr - 1] = stack[ptr - 1] * 1000;
                 }
                 ptr--;
                 break;
@@ -1420,7 +1438,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                     if (stack[ptr - 3] > 255) {
                         stack[ptr - 3] = 255;
                     }
-                    stack[ptr - 3] *= 1000;
+                    stack[ptr - 3] = stack[ptr - 3] * 1000;
                     stack[ptr - 2] = 128 + y * 128 * (radius - inner_deadzone_radius) / (radius * (128 - inner_deadzone_radius - outer_deadzone));
                     if (stack[ptr - 2] < 0) {
                         stack[ptr - 2] = 0;
@@ -1428,7 +1446,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                     if (stack[ptr - 2] > 255) {
                         stack[ptr - 2] = 255;
                     }
-                    stack[ptr - 2] *= 1000;
+                    stack[ptr - 2] = stack[ptr - 2] * 1000;
                 }
                 ptr -= 2;
                 break;
@@ -1439,7 +1457,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
         }
         if (debug) {
             for (int i = 0; i <= ptr; i++) {
-                printf("0x%08lx ", stack[i]);
+                printf("0x%08lx ", (unsigned long) (uint32_t) stack[i].val);
             }
             printf("\n");
         }

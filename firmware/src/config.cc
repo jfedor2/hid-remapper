@@ -103,7 +103,7 @@ static void add_legacy_tlcs() {
     my_mutex_enter(MutexId::EXPRESSIONS);
     for (int i = 0; i < NEXPRESSIONS; i++) {
         for (auto& elem : expressions[i]) {
-            if (elem.op == Op::PUSH_USAGE) {
+            if (op_pushes_usage(elem.op)) {
                 elem.tlc = canonical_tlc(elem.val, 0);
             }
         }
@@ -229,7 +229,7 @@ void load_config_v6(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -285,7 +285,7 @@ void load_config_v7_v8(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -344,7 +344,7 @@ void load_config_v9(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -405,7 +405,7 @@ void load_config_v10(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -466,7 +466,7 @@ void load_config_v11(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -526,7 +526,7 @@ void load_config_v12(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -594,7 +594,7 @@ void load_config_v13(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }
@@ -729,7 +729,7 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
             uint8_t op = *expr_config_ptr;
             expr_config_ptr++;
             uint32_t val = 0;
-            if ((op == (uint8_t) Op::PUSH) || (op == (uint8_t) Op::PUSH_USAGE)) {
+            if (op_has_operand((Op) op)) {
                 val = ((expr_val_t*) expr_config_ptr)->val;
                 expr_config_ptr += sizeof(expr_val_t);
             }

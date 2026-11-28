@@ -42,7 +42,7 @@ static const uint8_t MAPPING_FLAG_TAP = 1 << 1;
 static const uint8_t MAPPING_FLAG_HOLD = 1 << 2;
 
 static const uint32_t DEFAULT_SCALING = 1000;
-static const uint8_t MAX_OP = (uint8_t) Op::DEADZONE2;
+static const uint8_t MAX_OP = (uint8_t) Op::PUSH_USAGE;
 
 // Everything a Config message sets, decoded and validated before any of it
 // replaces the current config. Starts out with the defaults.
@@ -184,13 +184,13 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
         }
         uint32_t val = 0;
         uint8_t tlc = 0;
-        if ((op == (uint32_t) Op::PUSH) || (op == (uint32_t) Op::PUSH_USAGE)) {
+        if (op_has_operand((Op) op)) {
             if (next_operand >= operands.size()) {
                 return false;
             }
             val = operands[next_operand++];
         }
-        if (op == (uint32_t) Op::PUSH_USAGE) {
+        if (op_pushes_usage((Op) op)) {
             if (next_usage < operand_collections.size()) {
                 tlc = intern_tlc(operand_collections[next_usage]);
             }
@@ -509,7 +509,7 @@ static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, 
     auto* elems = (const std::vector<expr_elem_t>*) *arg;
     uint32_t count = 0;
     for (auto const& elem : *elems) {
-        if ((elem.op == Op::PUSH) || (elem.op == Op::PUSH_USAGE)) {
+        if (op_has_operand(elem.op)) {
             count++;
         }
     }
@@ -521,7 +521,7 @@ static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, 
         return false;
     }
     for (auto const& elem : *elems) {
-        if ((elem.op == Op::PUSH) || (elem.op == Op::PUSH_USAGE)) {
+        if (op_has_operand(elem.op)) {
             if (!pb_encode_fixed32(stream, &elem.val)) {
                 return false;
             }
@@ -530,13 +530,13 @@ static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, 
     return true;
 }
 
-// One per PUSH_USAGE, only if any of them has a top-level collection.
+// One per op_pushes_usage(), only if any of them has a top-level collection.
 static bool encode_expr_operand_collections(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
     auto* elems = (const std::vector<expr_elem_t>*) *arg;
     uint32_t count = 0;
     bool any = false;
     for (auto const& elem : *elems) {
-        if (elem.op == Op::PUSH_USAGE) {
+        if (op_pushes_usage(elem.op)) {
             count++;
             any |= (elem.tlc != 0);
         }
@@ -549,7 +549,7 @@ static bool encode_expr_operand_collections(pb_ostream_t* stream, const pb_field
         return false;
     }
     for (auto const& elem : *elems) {
-        if (elem.op == Op::PUSH_USAGE) {
+        if (op_pushes_usage(elem.op)) {
             uint32_t collection = tlc_usage(elem.tlc);
             if (!pb_encode_fixed32(stream, &collection)) {
                 return false;

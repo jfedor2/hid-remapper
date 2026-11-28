@@ -96,10 +96,11 @@ message MacroEntry {
 message Expression {
     uint32 index = 1;  // which expression slot; empty expressions are omitted
     repeated ExprOp ops = 2 [packed = true];
-    // One value per PUSH/PUSH_USAGE op, in order.
+    // One value per PUSH, PUSH_HEX and PUSH_USAGE op, in order.
     repeated fixed32 operands = 3 [packed = true];
-    // The top-level collection (page << 16 | id, 0 = any) of each PUSH_USAGE's usage,
-    // in order; the input state ops that follow read the input from that collection.
+    // The top-level collection (page << 16 | id, 0 = any) of each PUSH_HEX's and
+    // PUSH_USAGE's value, in order. It goes on the stack with the value, and input
+    // state ops that get that value read the input from that collection.
     // Absent (or shorter) = 0 for the rest.
     repeated fixed32 operand_collections = 4 [packed = true];
 }
@@ -237,7 +238,7 @@ enum Feature {
 // Same values as enum class Op in firmware/src/types.h.
 enum ExprOp {
     PUSH = 0;
-    PUSH_USAGE = 1;
+    PUSH_HEX = 1;  // a value as is; the tool writes it in hex (0x00090001)
     INPUT_STATE = 2;
     ADD = 3;
     MUL = 4;
@@ -291,4 +292,5 @@ enum ExprOp {
     PREV_INPUT_STATE_SCALED = 52;
     DEADZONE = 53;
     DEADZONE2 = 54;
+    PUSH_USAGE = 55;  // a usage as is; the tool writes it as 9:1
 }
