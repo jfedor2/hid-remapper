@@ -56,3 +56,25 @@ uint16_t custom_product_id = 0;
 bool boot_protocol_keyboard = false;
 bool boot_protocol_updated = false;
 
+static uint32_t tlc_usages[MAX_TLCS] = { 0 };  // [0] is "unknown"
+static uint8_t tlc_count = 1;
+
+uint8_t intern_tlc(uint32_t tlc_usage) {
+    if (tlc_usage == 0) {
+        return 0;
+    }
+    for (uint8_t i = 1; i < tlc_count; i++) {
+        if (tlc_usages[i] == tlc_usage) {
+            return i;
+        }
+    }
+    if (tlc_count == MAX_TLCS) {
+        return 0;
+    }
+    tlc_usages[tlc_count] = tlc_usage;
+    return tlc_count++;
+}
+
+uint32_t tlc_usage(uint8_t tlc) {
+    return (tlc < MAX_TLCS) ? tlc_usages[tlc] : 0;
+}

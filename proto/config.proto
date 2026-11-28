@@ -88,6 +88,10 @@ message Expression {
     repeated ExprOp ops = 2 [packed = true];
     // One value per PUSH/PUSH_USAGE op, in order.
     repeated fixed32 operands = 3 [packed = true];
+    // The top-level collection (page << 16 | id, 0 = any) of each PUSH_USAGE's usage,
+    // in order; the input state ops that follow read the input from that collection.
+    // Absent (or shorter) = 0 for the rest.
+    repeated fixed32 operand_collections = 4 [packed = true];
 }
 
 message Quirk {

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <queue>
 #include <set>
 #include <unordered_map>
@@ -141,7 +142,7 @@ uint32_t processing_time;
 
 bool expression_valid[NEXPRESSIONS] = { false };
 
-std::unordered_map<uint32_t, int32_t> monitor_input_state;
+std::unordered_map<uint64_t, int32_t> monitor_input_state;  // tlc << 32 | usage -> last value reported
 uint8_t monitor_usages_queued = 0;
 uint16_t monitor_rotation = 0;
 monitor_report_t monitor_report[2] = { { .report_id = REPORT_ID_MONITOR }, { .report_id = REPORT_ID_MONITOR } };
@@ -151,6 +152,7 @@ uint8_t monitor_report_idx = 0;
 int32_t registers[NREGISTERS] = { 0 };
 std::vector<register_ptrs_t> register_ptrs;
 uint16_t port_register = 0;  // port_path() the input state ops read from, set with PORT
+uint8_t tlc_register = 0;     // top-level collection of the last PUSH_USAGE, for the input state ops
 
 uint64_t frame_counter = 0;
 
@@ -398,9 +400,10 @@ enum Derived : uint8_t {
 
 // Unmapped passthrough has its own state slots (separate from user mappings for the same
 // usage) so that inputs can be bound to them selectively, see passthrough_compatible().
-// port is a port_path() as mappings have it (which inputs they take).
-static inline uint64_t state_slot_key(uint32_t usage, uint16_t port, bool raw, bool passthrough, Derived derived) {
-    return ((uint64_t) derived << 50) | (passthrough ? ((uint64_t) 1 << 49) : 0) | (raw ? ((uint64_t) 1 << 48) : 0) | ((uint64_t) port << 32) | usage;
+// port is a port_path() as mappings have it (which inputs they take), tlc the
+// top-level collection the input has to be in (intern_tlc(); 0 = any).
+static inline uint64_t state_slot_key(uint32_t usage, uint16_t port, bool raw, bool passthrough, Derived derived, uint8_t tlc) {
+    return ((uint64_t) tlc << 56) | ((uint64_t) derived << 50) | (passthrough ? ((uint64_t) 1 << 49) : 0) | (raw ? ((uint64_t) 1 << 48) : 0) | ((uint64_t) port << 32) | usage;
 }
 
 static inline uint32_t key_usage(uint64_t key) {
@@ -420,7 +423,39 @@ static inline bool key_passthrough(uint64_t key) {
 }
 
 static inline Derived key_derived(uint64_t key) {
-    return (Derived) (key >> 50);
+    return (Derived) ((key >> 50) & 0x07);
+}
+
+static inline uint8_t key_tlc(uint64_t key) {
+    return key >> 56;
+}
+
+// Mice and gamepads share usages (X/Y, buttons). Unmapped passthrough doesn't send an
+// input from one kind of top-level collection to an output in the other.
+enum class TlcGroup : uint8_t {
+    OTHER,
+    POINTER,
+    GAMEPAD,
+};
+
+static TlcGroup tlc_group(uint8_t tlc) {
+    switch (tlc_usage(tlc)) {
+        case 0x00010001:  // Pointer
+        case 0x00010002:  // Mouse
+            return TlcGroup::POINTER;
+        case 0x00010004:  // Joystick
+        case 0x00010005:  // Game Pad
+        case 0x00010008:  // Multi-axis Controller
+            return TlcGroup::GAMEPAD;
+        default:
+            return TlcGroup::OTHER;
+    }
+}
+
+static bool tlc_groups_compatible(uint8_t tlc1, uint8_t tlc2) {
+    TlcGroup group1 = tlc_group(tlc1);
+    TlcGroup group2 = tlc_group(tlc2);
+    return (group1 == TlcGroup::OTHER) || (group2 == TlcGroup::OTHER) || (group1 == group2);
 }
 
 static int32_t* alloc_state_slot() {
@@ -469,8 +504,8 @@ static inline bool is_own_input(uint64_t key) {
 }
 
 // Device inputs' lists are filled in by update_their_descriptor_derivates().
-static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough = false, Derived derived = INPUT) {
-    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived);
+static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough = false, Derived derived = INPUT, uint8_t tlc = 0) {
+    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived, tlc);
     auto search = input_lists.find(key);
     if (search != input_lists.end()) {
         return &search->second;
@@ -502,19 +537,19 @@ static inline uint16_t midi_interface(uint8_t dev_addr) {
     return ((uint16_t) dev_addr << 8) | 0xFF;
 }
 
-static input_list_t* find_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough) {
-    auto search = input_lists.find(state_slot_key(usage, port, raw, passthrough, INPUT));
+static input_list_t* find_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough, uint8_t tlc = 0) {
+    auto search = input_lists.find(state_slot_key(usage, port, raw, passthrough, INPUT, tlc));
     return (search != input_lists.end()) ? &search->second : NULL;
 }
 
-static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT) {
-    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived);
+static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT, uint8_t tlc = 0) {
+    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived, tlc);
     auto search = input_lists.find(key);
     if (search != input_lists.end()) {
         return &search->second;
     }
     if (assign_if_absent) {
-        const input_list_t* list = assign_input_list(usage, port, raw, passthrough, derived);
+        const input_list_t* list = assign_input_list(usage, port, raw, passthrough, derived, tlc);
         if (list != NULL) {
             their_descriptor_updated = true;  // so that devices that have it add themselves
         }
@@ -523,16 +558,16 @@ static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, 
     return NULL;
 }
 
-static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint16_t port) {
-    return get_input_list(usage, port, false, false, false, derived);
+static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint16_t port, uint8_t tlc = 0) {
+    return get_input_list(usage, port, false, false, false, derived, tlc);
 }
 
 // Our own state for an input that doesn't come from devices, for writing to it.
-inline int32_t* get_state_ptr(uint32_t usage, uint16_t port, bool raw = false, Derived derived = INPUT) {
+inline int32_t* get_state_ptr(uint32_t usage, uint16_t port, bool raw = false, Derived derived = INPUT, uint8_t tlc = 0) {
     if (!is_own_input(usage, derived)) {
         return NULL;
     }
-    const input_list_t* list = get_input_list(usage, port, false, raw, false, derived);
+    const input_list_t* list = get_input_list(usage, port, false, raw, false, derived, tlc);
     return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset] : NULL;
 }
 
@@ -595,6 +630,20 @@ static inline bool pressed(const input_list_t* list) {
     return (mapping_value(list) != 0) && (mapping_value(list, PREV_STATE_OFFSET) == 0);
 }
 
+// The top-level collection one of our usages is in.
+static uint8_t our_tlc(uint32_t usage) {
+    auto search = our_usages_flat.find(usage);
+    if (search != our_usages_flat.end()) {
+        return search->second.tlc;
+    }
+    for (auto const& array_usage : our_array_range_usages) {
+        if ((usage >= array_usage.usage) && (usage <= array_usage.usage_def.usage_maximum)) {
+            return array_usage.usage_def.tlc;
+        }
+    }
+    return 0;
+}
+
 void set_mapping_from_config() {
     // (target_port+target, source) pairs, grouped by target further down. This used to be
     // a map of vectors, but that takes two allocations per target and this function
@@ -602,7 +651,8 @@ void set_mapping_from_config() {
     std::vector<std::pair<uint64_t, map_source_t>> sources_list;
     std::unordered_map<uint64_t, uint8_t> sticky_usage_map;  // trigger (derived, port, usage) -> layer mask
     std::unordered_set<uint64_t> tap_hold_usage_set;
-    std::unordered_map<uint32_t, uint8_t> mapped_on_layers;  // usage -> layer mask
+    std::unordered_map<uint64_t, uint8_t> mapped_on_layers;  // tlc << 32 | usage -> layer mask
+    uint64_t mapping_tlcs = 0;  // bit mask of top-level collections that mappings' sources are in
 
     validate_expressions();
     invalidate_expr_input_cache();
@@ -630,9 +680,12 @@ void set_mapping_from_config() {
     for (auto const& mapping : config_mappings) {
         uint8_t layer_mask = mapping.layer_mask;
         uint16_t source_port = mapping.source_port;
+        uint8_t source_tlc = mapping.source_tlc;
         if (is_own_input(mapping.source_usage, INPUT)) {
             source_port = 0;
+            source_tlc = 0;
         }
+        mapping_tlcs |= (uint64_t) 1 << source_tlc;
         uint16_t target_port = mapping.target_port;
         if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
             uint16_t layer = mapping.target_usage & 0xFFFF;
@@ -640,7 +693,7 @@ void set_mapping_from_config() {
                 // sticky layer-triggering mappings are forces to NOT be present on the layer they trigger
                 layer_mask &= ~(1 << layer);
                 // but for unmapped passthrough purposes we pretend they are
-                mapped_on_layers[mapping.source_usage] |= (1 << layer) & ((1 << NLAYERS) - 1);
+                mapped_on_layers[((uint64_t) mapping.source_tlc << 32) | mapping.source_usage] |= (1 << layer) & ((1 << NLAYERS) - 1);
             } else {
                 // non-sticky layer-triggering mappings are forced to BE present on the layer they trigger
                 layer_mask |= (1 << layer) & ((1 << NLAYERS) - 1);
@@ -664,14 +717,14 @@ void set_mapping_from_config() {
                       ((mapping.target_usage & 0xFFFF0000) != MACRO_USAGE_PAGE);
         Derived trigger = tap ? (hold ? TAP_OR_HOLD : TAP) : (hold ? HOLD : INPUT);
 
-        if (assign_input_list(mapping.source_usage, source_port, false) &&
+        if (assign_input_list(mapping.source_usage, source_port, false, false, INPUT, source_tlc) &&
             ((trigger == INPUT) ||
-                (assign_input_list(mapping.source_usage, source_port, false, false, TAP) &&
-                    assign_input_list(mapping.source_usage, source_port, false, false, HOLD) &&
-                    assign_input_list(mapping.source_usage, source_port, false, false, TAP_OR_HOLD))) &&
-            (!sticky || assign_input_list(mapping.source_usage, source_port, false, false, STICKY))) {
-            const input_list_t* trigger_input = get_derived_input(trigger, mapping.source_usage, source_port);
-            const input_list_t* sticky_input = sticky ? get_derived_input(STICKY, mapping.source_usage, source_port) : NULL;
+                (assign_input_list(mapping.source_usage, source_port, false, false, TAP, source_tlc) &&
+                    assign_input_list(mapping.source_usage, source_port, false, false, HOLD, source_tlc) &&
+                    assign_input_list(mapping.source_usage, source_port, false, false, TAP_OR_HOLD, source_tlc))) &&
+            (!sticky || assign_input_list(mapping.source_usage, source_port, false, false, STICKY, source_tlc))) {
+            const input_list_t* trigger_input = get_derived_input(trigger, mapping.source_usage, source_port, source_tlc);
+            const input_list_t* sticky_input = sticky ? get_derived_input(STICKY, mapping.source_usage, source_port, source_tlc) : NULL;
             bool value_x1000 = (trigger == INPUT) &&
                                (((mapping.source_usage & 0xFFFF0000) == EXPR_USAGE_PAGE) ||
                                    ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE));
@@ -687,18 +740,18 @@ void set_mapping_from_config() {
             });
 
             if (sticky) {
-                sticky_usage_map[((uint64_t) trigger << 48) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
+                sticky_usage_map[((uint64_t) source_tlc << 56) | ((uint64_t) trigger << 48) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
                 if ((mapping.target_usage & 0xFFFF0000) == LAYERS_USAGE_PAGE) {
                     sticky_layer_resets.push_back((sticky_layer_reset_t){
                         .trigger = trigger_input,
-                        .sticky_state = get_state_ptr(mapping.source_usage, source_port, false, STICKY),
+                        .sticky_state = get_state_ptr(mapping.source_usage, source_port, false, STICKY, source_tlc),
                         .layer_mask = layer_mask,
                         .layer = (uint8_t) (mapping.target_usage & 0xFFFF),
                     });
                 }
             }
             if (trigger != INPUT) {
-                tap_hold_usage_set.insert(((uint64_t) source_port << 32) | mapping.source_usage);
+                tap_hold_usage_set.insert(((uint64_t) source_tlc << 48) | ((uint64_t) source_port << 32) | mapping.source_usage);
             }
 
             if ((mapping.source_usage & 0xFFFF0000) == REGISTER_USAGE_PAGE) {
@@ -713,7 +766,8 @@ void set_mapping_from_config() {
             uint8_t expr = (mapping.source_usage & 0xFFFF) - 1;
             for (auto const& elem : expressions[expr]) {
                 if (elem.op == Op::PUSH_USAGE) {
-                    mapped_on_layers[elem.val] |= layer_mask;
+                    mapped_on_layers[((uint64_t) elem.tlc << 32) | elem.val] |= layer_mask;
+                    mapping_tlcs |= (uint64_t) 1 << elem.tlc;
 
                     // if a GPIO pin usage appears in an expression, it's an "in" pin
                     if ((elem.val & 0xFFFF0000) == GPIO_USAGE_PAGE) {
@@ -723,7 +777,7 @@ void set_mapping_from_config() {
                 }
             }
         }
-        mapped_on_layers[mapping.source_usage] |= layer_mask;  // usage mapped on any port is considered to be mapped
+        mapped_on_layers[((uint64_t) source_tlc << 32) | mapping.source_usage] |= layer_mask;  // usage mapped on any port is considered to be mapped
     }
 
     my_mutex_enter(MutexId::MACROS);
@@ -745,31 +799,43 @@ void set_mapping_from_config() {
     for (auto const& [key, layer_mask] : sticky_usage_map) {
         uint32_t usage = key & 0xFFFFFFFF;
         uint16_t port = (key >> 32) & 0xFFFF;
-        Derived trigger = (Derived) (key >> 48);
+        Derived trigger = (Derived) ((key >> 48) & 0xFF);
+        uint8_t tlc = key >> 56;
         sticky_usages.push_back((sticky_usage_t){
-            .trigger = get_derived_input(trigger, usage, port),
-            .sticky_state = get_state_ptr(usage, port, false, STICKY),
+            .trigger = get_derived_input(trigger, usage, port, tlc),
+            .sticky_state = get_state_ptr(usage, port, false, STICKY, tlc),
             .layer_mask = layer_mask,
         });
     }
 
-    for (auto const port_usage : tap_hold_usage_set) {
-        uint32_t usage = port_usage & 0xFFFFFFFF;
-        uint16_t port = port_usage >> 32;
+    for (auto const key : tap_hold_usage_set) {
+        uint32_t usage = key & 0xFFFFFFFF;
+        uint16_t port = (key >> 32) & 0xFFFF;
+        uint8_t tlc = key >> 48;
         tap_hold_usages.push_back((tap_hold_usage_t){
-            .input = get_input_list(usage, port),
-            .tap_state = get_state_ptr(usage, port, false, TAP),
-            .hold_state = get_state_ptr(usage, port, false, HOLD),
-            .tap_or_hold_state = get_state_ptr(usage, port, false, TAP_OR_HOLD),
+            .input = get_input_list(usage, port, false, false, false, INPUT, tlc),
+            .tap_state = get_state_ptr(usage, port, false, TAP, tlc),
+            .hold_state = get_state_ptr(usage, port, false, HOLD, tlc),
+            .tap_or_hold_state = get_state_ptr(usage, port, false, TAP_OR_HOLD, tlc),
             .pressed_at = 0,
         });
     }
 
     if (unmapped_passthrough_layer_mask) {
-        // Look up without inserting (operator[] would add an entry for every usage).
-        auto mapped_layers = [&mapped_on_layers](uint32_t usage) -> uint8_t {
-            auto search = mapped_on_layers.find(usage);
-            return (search != mapped_on_layers.end()) ? search->second : 0;
+        // The layers an input is mapped on, by mappings from any top-level collection or
+        // from ones that could be passed through to our_tlc. Looks up without inserting
+        // (operator[] would add an entry for every usage).
+        auto mapped_layers = [&mapped_on_layers, mapping_tlcs](uint32_t usage, uint8_t our_tlc) -> uint8_t {
+            uint8_t layers = 0;
+            for (uint8_t tlc = 0; tlc < MAX_TLCS; tlc++) {
+                if ((mapping_tlcs & ((uint64_t) 1 << tlc)) && ((tlc == 0) || tlc_groups_compatible(tlc, our_tlc))) {
+                    auto search = mapped_on_layers.find(((uint64_t) tlc << 32) | usage);
+                    if (search != mapped_on_layers.end()) {
+                        layers |= search->second;
+                    }
+                }
+            }
+            return layers;
         };
 
         size_t passthrough_count = our_usages_flat.size();
@@ -786,7 +852,7 @@ void set_mapping_from_config() {
             if (source == 0) {
                 return;
             }
-            uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(source);
+            uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(source, our_tlc(target));
             if (unmapped_layers) {
                 const input_list_t* input = assign_input_list(source, 0, false, true);
                 if (input != NULL) {
@@ -811,7 +877,7 @@ void set_mapping_from_config() {
 
         for (auto const& [report_id, usage_map] : their_usages[OUR_OUT_INTERFACE]) {
             for (auto const& [usage, usage_def] : usage_map) {
-                uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(usage);
+                uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(usage, 0);
                 if (unmapped_layers) {
                     const input_list_t* input = assign_input_list(usage, 0, false, true);
                     if (input != NULL) {
@@ -1032,15 +1098,19 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
     if (!expression_valid[expr]) {
         return 0;
     }
+    tlc_register = 0;
     for (auto& elem : expressions[expr]) {
         switch (elem.op) {
             case Op::PUSH:
+                stack[++ptr] = elem.val;
+                break;
             case Op::PUSH_USAGE:
                 stack[++ptr] = elem.val;
+                tlc_register = elem.tlc;
                 break;
             case Op::INPUT_STATE:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
@@ -1072,7 +1142,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::INPUT_STATE_BINARY:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input) * 1000 : 0;
                 break;
@@ -1123,7 +1193,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 if (elem.input == NULL) {
                     elem.input = get_derived_input(
                         (elem.op == Op::STICKY_STATE) ? STICKY : ((elem.op == Op::TAP_STATE) ? TAP : HOLD),
-                        stack[ptr], port_register);
+                        stack[ptr], port_register, tlc_register);
                     if (elem.input == NULL) {
                         elem.input = &no_derived_input;
                     }
@@ -1143,13 +1213,13 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::PREV_INPUT_STATE:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_BINARY:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
@@ -1197,13 +1267,13 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::INPUT_STATE_FP32:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input) : 0;
                 break;
             case Op::PREV_INPUT_STATE_FP32:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input, PREV_STATE_OFFSET) : 0;
                 break;
@@ -1270,13 +1340,13 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::INPUT_STATE_SCALED:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_SCALED:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true);
+                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, tlc_register);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
@@ -1724,11 +1794,12 @@ bool send_monitor_report(send_report_t do_send_report) {
 
 // Returns false if the monitor report is full. Callers only record a value as
 // reported if it was queued, so that a change that didn't fit gets sent later.
-bool monitor_usage(uint32_t usage, int32_t value, uint16_t port) {
+bool monitor_usage(uint32_t usage, int32_t value, uint16_t port, uint8_t tlc) {
     if (monitor_usages_queued == sizeof(monitor_report[0].items) / sizeof(monitor_report[0].items[0])) {
         return false;
     }
     monitor_report[monitor_report_idx].items[monitor_usages_queued++] = {
+        .tlc = tlc_usage(tlc),
         .usage = usage,
         .value = value,
         .port = port,
@@ -1815,29 +1886,30 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
         }
     }
 
+    uint64_t monitor_key = ((uint64_t) their_usage.tlc << 32) | source_usage;
     // monitor_input_state holds the last value we reported. It's only updated
     // when the value was actually queued, so changes that didn't fit get
     // retried. Relative values are sent as they came in the report or not at
     // all (adding them up would misrepresent what the device sends).
     if (their_usage.is_relative) {
         if (value != 0) {
-            monitor_usage(source_usage, value, port);
+            monitor_usage(source_usage, value, port, their_usage.tlc);
         }
     } else {
         if ((their_usage.size == 1) || their_usage.is_array) {
-            if (value != (1 & (monitor_input_state[source_usage] >> interface_idx))) {
-                if (monitor_usage(source_usage, value, port)) {
+            if (value != (1 & (monitor_input_state[monitor_key] >> interface_idx))) {
+                if (monitor_usage(source_usage, value, port, their_usage.tlc)) {
                     if (value) {
-                        monitor_input_state[source_usage] |= 1 << interface_idx;
+                        monitor_input_state[monitor_key] |= 1 << interface_idx;
                     } else {
-                        monitor_input_state[source_usage] &= ~(1 << interface_idx);
+                        monitor_input_state[monitor_key] &= ~(1 << interface_idx);
                     }
                 }
             }
         } else {
-            if (value != monitor_input_state[source_usage]) {
-                if (monitor_usage(source_usage, value, port)) {
-                    monitor_input_state[source_usage] = value;
+            if (value != monitor_input_state[monitor_key]) {
+                if (monitor_usage(source_usage, value, port, their_usage.tlc)) {
+                    monitor_input_state[monitor_key] = value;
                 }
             }
         }
@@ -1854,7 +1926,7 @@ inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t so
             uint32_t actual_usage = source_usage + bits - their_usage.logical_minimum;
             // for array range inputs, "key-up" events (value=0) don't show up in the monitor
             if (monitor_enabled && ((actual_usage & 0xFFFF) != 0)) {
-                monitor_usage(actual_usage, 1, port);
+                monitor_usage(actual_usage, 1, port, their_usage.tlc);
             }
         }
     }
@@ -2032,7 +2104,8 @@ void set_input_state(uint32_t usage, int32_t state_raw, int32_t state_scaled) {
     }
 }
 
-void rlencode(const std::set<uint64_t>& usage_ranges, std::vector<usage_rle_t>& output) {
+// usage_ranges: usage_minimum << 32 | usage_maximum, all in the top-level collection tlc.
+void rlencode(const std::set<uint64_t>& usage_ranges, std::vector<usage_rle_t>& output, uint8_t tlc) {
     uint32_t start_usage = 0;
     uint32_t count = 0;
     for (auto const& range : usage_ranges) {
@@ -2050,13 +2123,13 @@ void rlencode(const std::set<uint64_t>& usage_ranges, std::vector<usage_rle_t>& 
             }
             count += 1 + usage_maximum - (start_usage + count);
         } else {
-            output.push_back({ .usage = start_usage, .count = count });
+            output.push_back({ .usage = start_usage, .count = count, .tlc = tlc });
             start_usage = usage_minimum;
             count = 1 + usage_maximum - usage_minimum;
         }
     }
     if (start_usage != 0) {
-        output.push_back({ .usage = start_usage, .count = count });
+        output.push_back({ .usage = start_usage, .count = count, .tlc = tlc });
     }
 }
 
@@ -2072,26 +2145,8 @@ bool should_scale_input(const usage_def_t& their_usage) {
     return true;
 }
 
-static TlcClass our_tlc_class(uint32_t usage) {
-    auto search = our_usages_flat.find(usage);
-    if (search != our_usages_flat.end()) {
-        return search->second.tlc_class;
-    }
-    for (auto const& array_usage : our_array_range_usages) {
-        if ((usage >= array_usage.usage) && (usage <= array_usage.usage_def.usage_maximum)) {
-            return array_usage.usage_def.tlc_class;
-        }
-    }
-    return TlcClass::UNKNOWN;
-}
-
-// Mice and gamepads share usages (X/Y, buttons). Don't let unmapped passthrough
-// send an input from one kind of top-level collection to an output in the other.
-static bool passthrough_compatible(uint32_t usage, TlcClass their_class) {
-    TlcClass our_class = our_tlc_class(usage);
-    return (their_class == TlcClass::UNKNOWN) ||
-           (our_class == TlcClass::UNKNOWN) ||
-           (their_class == our_class);
+static bool passthrough_compatible(uint32_t usage, uint8_t their_tlc) {
+    return tlc_groups_compatible(our_tlc(usage), their_tlc);
 }
 
 // What a device interface's state for an input is at rest: 128 for the stick axes
@@ -2109,7 +2164,7 @@ static int32_t input_neutral(uint32_t usage, const usage_def_t& usage_def, bool 
 // and adds it to the lists of everything that reads it. Called when devices are
 // plugged in or unplugged and when the config changes.
 void update_their_descriptor_derivates() {
-    std::set<uint64_t> their_usage_ranges_set;
+    std::map<uint8_t, std::set<uint64_t>> their_usage_ranges;  // tlc -> ranges, see rlencode()
     struct pending_ref_t {
         input_list_t* list;
         int32_t* state;
@@ -2192,19 +2247,30 @@ void update_their_descriptor_derivates() {
             }
         }
     };
+    // The top-level collections that lists want inputs from (besides "any").
+    uint64_t list_tlcs = 0;
+    for (auto const& [key, list] : input_lists) {
+        list_tlcs |= (uint64_t) 1 << key_tlc(key);
+    }
     std::vector<input_list_t*> scaled_lists;
     std::vector<input_list_t*> raw_lists;
-    auto find_lists = [&](uint32_t usage, bool passthrough) {
+    auto find_lists = [&](uint32_t usage, uint8_t tlc, bool passthrough) {
         scaled_lists.clear();
         raw_lists.clear();
+        bool tlc_lists = (tlc != 0) && (list_tlcs & ((uint64_t) 1 << tlc));
         for (uint16_t port : ports) {
-            input_list_t* list = find_input_list(usage, port, false, false);
-            if (list != NULL) {
-                scaled_lists.push_back(list);
-            }
-            list = find_input_list(usage, port, true, false);
-            if (list != NULL) {
-                raw_lists.push_back(list);
+            for (uint8_t list_tlc : { (uint8_t) 0, tlc }) {
+                if ((list_tlc != 0) && !tlc_lists) {
+                    continue;
+                }
+                input_list_t* list = find_input_list(usage, port, false, false, list_tlc);
+                if (list != NULL) {
+                    scaled_lists.push_back(list);
+                }
+                list = find_input_list(usage, port, true, false, list_tlc);
+                if (list != NULL) {
+                    raw_lists.push_back(list);
+                }
             }
         }
         if (passthrough) {
@@ -2223,8 +2289,8 @@ void update_their_descriptor_derivates() {
                 usage_def.should_be_scaled = should_scale_input(usage_def);
                 bool binary = (usage_def.size == 1) || usage_def.is_array;
                 if (usage_def.usage_maximum == 0) {
-                    their_usage_ranges_set.insert(((uint64_t) usage << 32) | usage);
-                    find_lists(usage, passthrough_compatible(usage, usage_def.tlc_class));
+                    their_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage);
+                    find_lists(usage, usage_def.tlc, passthrough_compatible(usage, usage_def.tlc));
                     bool any_scaled = !scaled_lists.empty();
                     bool any_raw = !raw_lists.empty();
                     // Only absolute values that we scale have a raw value that's different.
@@ -2261,10 +2327,10 @@ void update_their_descriptor_derivates() {
                         rollover_usages[interface][report_id].push_back(usage_def);
                     }
                 } else {  // usage_maximum != 0, array range usage
-                    their_usage_ranges_set.insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
+                    their_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
                     bool any_used = false;
                     for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
-                        find_lists(actual_usage, passthrough_compatible(actual_usage, usage_def.tlc_class));
+                        find_lists(actual_usage, usage_def.tlc, passthrough_compatible(actual_usage, usage_def.tlc));
                         scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
                         int32_t* state = NULL;
                         for (input_list_t* list : scaled_lists) {
@@ -2380,7 +2446,9 @@ void update_their_descriptor_derivates() {
     };
 
     their_usages_rle.clear();
-    rlencode(their_usage_ranges_set, their_usages_rle);
+    for (auto const& [tlc, ranges] : their_usage_ranges) {
+        rlencode(ranges, their_usages_rle, tlc);
+    }
 
     for (auto& rev_map : reverse_mapping) {
         for (auto& map_source : rev_map.sources) {
@@ -2467,7 +2535,7 @@ void parse_our_descriptor() {
     // send them in a fixed order (by report ID)
     std::sort(our_reports.begin(), our_reports.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
 
-    std::set<uint64_t> our_usage_ranges_set;
+    std::map<uint8_t, std::set<uint64_t>> our_usage_ranges;  // tlc -> ranges, see rlencode()
     for (auto const& [report_id, usage_map] : our_usages) {
         our_report_t* our_report = find_our_report(report_id);
         for (auto const& [usage, usage_def] : usage_map) {
@@ -2476,12 +2544,12 @@ void parse_our_descriptor() {
                 if (usage == DPAD_USAGE) {
                     our_dpad_usage = usage_def;
                     have_dpad = true;
-                    our_usages_flat[DPAD_USAGE_LEFT] = (usage_def_t){ .tlc_class = usage_def.tlc_class };
-                    our_usages_flat[DPAD_USAGE_RIGHT] = (usage_def_t){ .tlc_class = usage_def.tlc_class };
-                    our_usages_flat[DPAD_USAGE_UP] = (usage_def_t){ .tlc_class = usage_def.tlc_class };
-                    our_usages_flat[DPAD_USAGE_DOWN] = (usage_def_t){ .tlc_class = usage_def.tlc_class };
+                    our_usages_flat[DPAD_USAGE_LEFT] = (usage_def_t){ .tlc = usage_def.tlc };
+                    our_usages_flat[DPAD_USAGE_RIGHT] = (usage_def_t){ .tlc = usage_def.tlc };
+                    our_usages_flat[DPAD_USAGE_UP] = (usage_def_t){ .tlc = usage_def.tlc };
+                    our_usages_flat[DPAD_USAGE_DOWN] = (usage_def_t){ .tlc = usage_def.tlc };
                 }
-                our_usage_ranges_set.insert(((uint64_t) usage << 32) | (usage_def.usage_maximum ? usage_def.usage_maximum : usage));
+                our_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | (usage_def.usage_maximum ? usage_def.usage_maximum : usage));
 
                 if (our_report == nullptr) {
                     continue;
@@ -2496,7 +2564,7 @@ void parse_our_descriptor() {
                     .usage = usage,
                     .usage_def = usage_def,
                 });
-                our_usage_ranges_set.insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
+                our_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
                 if (our_report != nullptr) {
                     put_bits(our_report->absolute_mask(), our_report->size, usage_def.bitpos, usage_def.size * usage_def.count, 0xFFFFFFFF);
                 }
@@ -2504,7 +2572,9 @@ void parse_our_descriptor() {
         }
     }
 
-    rlencode(our_usage_ranges_set, our_usages_rle);
+    for (auto const& [tlc, ranges] : our_usage_ranges) {
+        rlencode(ranges, our_usages_rle, tlc);
+    }
 }
 
 void print_stats() {

@@ -45,7 +45,7 @@ void print_stats();
 void reset_state();
 
 void set_monitor_enabled(bool enabled);
-bool monitor_usage(uint32_t usage, int32_t value, uint16_t port);
+bool monitor_usage(uint32_t usage, int32_t value, uint16_t port, uint8_t tlc = 0);  // tlc: intern_tlc()
 
 void sof_callback();
 

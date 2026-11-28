@@ -640,6 +640,26 @@ const common_target_usages = {
     "0xfff60005": { 'name': 'Analog 5', 'class': 'other' },
 }
 
+// Source usages in a given top-level collection: "0x" + collection + usage, as in
+// "0x0001000200090001" (Mouse, left button). These are what the source usage picker
+// offers; the collection-less ones above name usages in older configs, according to
+// the input labels setting.
+const MOUSE_TLC = '00010002';
+const GAMEPAD_TLC = '00010005';
+const KEYBOARD_TLC = '00010006';
+
+function in_tlc(tlc, defs, usage_class) {
+    return Object.fromEntries(Object.entries(defs)
+        .filter(([usage, def]) => def['class'] == usage_class)
+        .map(([usage, def]) => ['0x' + tlc + usage.slice(2), def]));
+}
+
+usages['source_tlc'] = {
+    ...in_tlc(MOUSE_TLC, usages['source_0'], 'mouse'),
+    ...in_tlc(GAMEPAD_TLC, usages['source_1'], 'gamepad'),
+    ...in_tlc(KEYBOARD_TLC, usages['source'], 'keyboard'),
+};
+
 Object.assign(usages[0], common_target_usages);
 Object.assign(usages[2], common_target_usages);
 Object.assign(usages[3], common_target_usages);

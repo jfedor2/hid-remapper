@@ -99,10 +99,6 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
     if (!pb_decode(stream, hid_remapper_Mapping_fields, &m)) {
         return false;
     }
-    if (m.has_source_collection) {
-        printf("config: source_collection isn't supported\n");
-        return false;
-    }
     if ((m.layer_mask > 0xFF) || (m.source_port > 0xFFFF) || (m.target_port > 0xFFFF)) {
         return false;
     }
@@ -116,6 +112,7 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
                             (m.hold ? MAPPING_FLAG_HOLD : 0)),
         .source_port = (uint16_t) m.source_port,
         .target_port = (uint16_t) m.target_port,
+        .source_tlc = m.has_source_collection ? intern_tlc(m.source_collection) : (uint8_t) 0,
     });
     return true;
 }
@@ -149,11 +146,14 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
     auto* staged = (staged_config_t*) *arg;
     std::vector<uint32_t> ops;
     std::vector<uint32_t> operands;
+    std::vector<uint32_t> operand_collections;
     hid_remapper_Expression e = hid_remapper_Expression_init_zero;
     e.ops.funcs.decode = decode_varint_list;
     e.ops.arg = &ops;
     e.operands.funcs.decode = decode_fixed32_list;
     e.operands.arg = &operands;
+    e.operand_collections.funcs.decode = decode_fixed32_list;
+    e.operand_collections.arg = &operand_collections;
     if (!pb_decode(stream, hid_remapper_Expression_fields, &e)) {
         return false;
     }
@@ -164,18 +164,26 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
     std::vector<expr_elem_t> elems;
     elems.reserve(ops.size());
     size_t next_operand = 0;
+    size_t next_usage = 0;
     for (uint32_t op : ops) {
         if (op > MAX_OP) {
             return false;
         }
         uint32_t val = 0;
+        uint8_t tlc = 0;
         if ((op == (uint32_t) Op::PUSH) || (op == (uint32_t) Op::PUSH_USAGE)) {
             if (next_operand >= operands.size()) {
                 return false;
             }
             val = operands[next_operand++];
         }
-        elems.push_back((expr_elem_t){ .op = (Op) op, .val = val });
+        if (op == (uint32_t) Op::PUSH_USAGE) {
+            if (next_usage < operand_collections.size()) {
+                tlc = intern_tlc(operand_collections[next_usage]);
+            }
+            next_usage++;
+        }
+        elems.push_back((expr_elem_t){ .op = (Op) op, .tlc = tlc, .val = val });
     }
     if (next_operand != operands.size()) {
         return false;
@@ -405,6 +413,10 @@ static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void*
         m.hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
         m.source_port = mapping.source_port;
         m.target_port = mapping.target_port;
+        if (mapping.source_tlc != 0) {
+            m.has_source_collection = true;
+            m.source_collection = tlc_usage(mapping.source_tlc);
+        }
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Mapping_fields, &m)) {
             return false;
@@ -488,6 +500,35 @@ static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, 
     return true;
 }
 
+// One per PUSH_USAGE, only if any of them has a top-level collection.
+static bool encode_expr_operand_collections(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* elems = (const std::vector<expr_elem_t>*) *arg;
+    uint32_t count = 0;
+    bool any = false;
+    for (auto const& elem : *elems) {
+        if (elem.op == Op::PUSH_USAGE) {
+            count++;
+            any |= (elem.tlc != 0);
+        }
+    }
+    if (!any) {
+        return true;
+    }
+    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
+        !pb_encode_varint(stream, count * 4)) {
+        return false;
+    }
+    for (auto const& elem : *elems) {
+        if (elem.op == Op::PUSH_USAGE) {
+            uint32_t collection = tlc_usage(elem.tlc);
+            if (!pb_encode_fixed32(stream, &collection)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool encode_expressions(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
     for (uint32_t i = 0; i < NEXPRESSIONS; i++) {
         if (expressions[i].empty()) {
@@ -499,6 +540,8 @@ static bool encode_expressions(pb_ostream_t* stream, const pb_field_t* field, vo
         e.ops.arg = (void*) &expressions[i];
         e.operands.funcs.encode = encode_expr_operands;
         e.operands.arg = (void*) &expressions[i];
+        e.operand_collections.funcs.encode = encode_expr_operand_collections;
+        e.operand_collections.arg = (void*) &expressions[i];
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Expression_fields, &e)) {
             return false;

@@ -42,14 +42,12 @@ enum class ConfigCommand : int8_t {
     REBOOT = 36,
 };
 
-// Coarse class of the top-level collection a usage is in. Only used to stop
-// unmapped passthrough from sending gamepad inputs to mouse outputs and vice versa,
-// as they share usages (X/Y, buttons). Anything else is UNKNOWN, compatible with all.
-enum class TlcClass : uint8_t {
-    UNKNOWN = 0,
-    POINTER = 1,
-    GAMEPAD = 2,
-};
+// Top-level collections (usage page << 16 | usage, e.g. 0x00010002 for Mouse) are
+// kept as small numbers: intern_tlc() gives a collection's number (0 if there's no
+// room for more, which means "unknown"), tlc_usage() the other way.
+#define MAX_TLCS 64
+uint8_t intern_tlc(uint32_t tlc_usage);
+uint32_t tlc_usage(uint8_t tlc);
 
 struct usage_def_t {
     uint8_t report_id;
@@ -58,7 +56,7 @@ struct usage_def_t {
     bool is_relative;
     bool is_array = false;
     bool should_be_scaled = false;
-    TlcClass tlc_class = TlcClass::UNKNOWN;
+    uint8_t tlc = 0;  // top-level collection the input is in, intern_tlc(); 0 = unknown
     int32_t logical_minimum;
     int32_t logical_maximum;
     uint32_t index = 0;      // for arrays
@@ -153,6 +151,7 @@ struct input_list_t {
 
 struct expr_elem_t {
     Op op;
+    uint8_t tlc = 0;  // for PUSH_USAGE: the usage's top-level collection, intern_tlc(); 0 = any
     uint32_t val = 0;
     const input_list_t* input = NULL;
 };
@@ -249,6 +248,7 @@ struct connected_device_t {
 struct usage_rle_t {
     uint32_t usage;
     uint32_t count;
+    uint8_t tlc = 0;  // intern_tlc()
 };
 
 struct register_ptrs_t {
@@ -287,6 +287,7 @@ struct __attribute__((packed)) mapping_config_t {
     uint8_t flags;
     uint16_t source_port = 0;  // port_path(), 0 = any
     uint16_t target_port = 0;
+    uint8_t source_tlc = 0;  // top-level collection the source input is in, intern_tlc(); 0 = any
 };
 
 struct __attribute__((packed)) config_version_t {
@@ -413,6 +414,7 @@ struct __attribute__((packed)) monitor_t {
 };
 
 struct __attribute__((packed)) monitor_report_item_t {
+    uint32_t tlc;  // top-level collection, usage page << 16 | usage (0 = unknown)
     uint32_t usage;
     int32_t value;
     uint16_t port;  // port_path()
@@ -420,8 +422,8 @@ struct __attribute__((packed)) monitor_report_item_t {
 
 struct __attribute__((packed)) monitor_report_t {
     uint8_t report_id;
-    monitor_report_item_t items[6];
-    uint8_t padding[3];  // the report is 64 bytes
+    monitor_report_item_t items[4];
+    uint8_t padding[7];  // the report is 64 bytes
 };
 
 struct __attribute__((packed)) uint16_val_t {

@@ -190,7 +190,6 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("custom_product_id_input").addEventListener("change", custom_id_onchange('custom_product_id'));
     document.getElementById("gpio_output_mode_dropdown").addEventListener("change", gpio_output_mode_onchange);
     document.getElementById("input_labels_dropdown").addEventListener("change", input_labels_onchange("input_labels_dropdown"));
-    document.getElementById("input_labels_modal_dropdown").addEventListener("change", input_labels_onchange("input_labels_modal_dropdown"));
     document.getElementById("ignore_auth_dev_inputs_checkbox").addEventListener("change", ignore_auth_dev_inputs_onchange);
     document.getElementById("normalize_gamepad_inputs_checkbox").addEventListener("change", normalize_gamepad_inputs_onchange);
 
@@ -336,6 +335,37 @@ function hex(value, digits) {
     return '0x' + (value >>> 0).toString(16).padStart(digits, '0');
 }
 
+// Source usages can say which top-level collection the input has to be in: then they're
+// "0x" + collection (usage page << 16 | usage) + usage, 16 hex digits. With the usual
+// 8 digits it's any collection.
+function split_usage(usage) {
+    const digits = String(usage).replace(/^0x/i, '');
+    if (digits.length > 8) {
+        return { tlc: parseInt(digits.slice(0, -8), 16) >>> 0, usage: parseInt(digits.slice(-8), 16) >>> 0 };
+    }
+    return { tlc: 0, usage: parseInt(digits, 16) >>> 0 };
+}
+
+function join_usage(tlc, usage) {
+    return (tlc ? hex(tlc, 8) + (usage >>> 0).toString(16).padStart(8, '0') : hex(usage, 8));
+}
+
+// Which input labels (0 = mouse, 1 = gamepad) a usage in a top-level collection gets.
+// Usages without a collection get whatever the input labels setting says.
+function tlc_input_labels(tlc) {
+    switch (tlc) {
+        case 0x00010001:
+        case 0x00010002:
+            return 0;
+        case 0x00010004:
+        case 0x00010005:
+        case 0x00010008:
+            return 1;
+        default:
+            return config['input_labels'];
+    }
+}
+
 // Value of an optional field, or the default if it's absent from the message.
 function optional_field(message, field, default_value) {
     return Object.prototype.hasOwnProperty.call(message, field) ? message[field] : default_value;
@@ -362,12 +392,14 @@ function config_from_pb(c, pb) {
             continue;
         }
         let operand = 0;
+        let usage_operand = 0;
         expressions[expression.index] = expression.ops.map((op) => {
             if (op == push) {
                 return (expression.operands[operand++] | 0).toString();
             }
             if (op == push_usage) {
-                return hex(expression.operands[operand++], 8);
+                const collection = expression.operand_collections?.[usage_operand++] ?? 0;
+                return join_usage(collection, expression.operands[operand++]);
             }
             return opcodes[op].toLowerCase();
         }).join(' ');
@@ -391,7 +423,7 @@ function config_from_pb(c, pb) {
         'custom_product_id': hex(optional_field(c, 'custom_product_id', 0), 4),
         'mappings': c.mappings.map((m) => ({
             'target_usage': hex(m.target_usage, 8),
-            'source_usage': hex(m.source_usage, 8),
+            'source_usage': join_usage(optional_field(m, 'source_collection', 0), m.source_usage),
             'scaling': optional_field(m, 'scaling', DEFAULT_SCALING),
             'layers': mask_to_layer_list(m.layer_mask),
             'sticky': m.sticky,
@@ -421,8 +453,9 @@ function config_to_pb(cfg) {
     return {
         'config_version': CONFIG_VERSION,
         'mappings': cfg['mappings'].map((m) => {
+            const source = split_usage(m['source_usage']);
             let mapping = {
-                'source_usage': parseInt(m['source_usage'], 16) >>> 0,
+                'source_usage': source.usage,
                 'target_usage': parseInt(m['target_usage'], 16) >>> 0,
                 'layer_mask': layer_list_to_mask(m['layers']),
                 'sticky': m['sticky'],
@@ -433,6 +466,9 @@ function config_to_pb(cfg) {
             };
             if (m['scaling'] != DEFAULT_SCALING) {
                 mapping['scaling'] = m['scaling'];
+            }
+            if (source.tlc != 0) {
+                mapping['source_collection'] = source.tlc;
             }
             return mapping;
         }),
@@ -445,13 +481,18 @@ function config_to_pb(cfg) {
         'expressions': cfg['expressions'].slice(0, NEXPRESSIONS)
             .map((expr, i) => {
                 const elems = expr_to_elems(expr);
-                return {
+                const expression = {
                     'index': i,
                     'ops': elems.map((elem) => elem[0]),
                     'operands': elems
                         .filter((elem) => [ops['PUSH'], ops['PUSH_USAGE']].includes(elem[0]))
                         .map((elem) => elem[1] >>> 0),
                 };
+                const collections = elems.filter((elem) => elem[0] == ops['PUSH_USAGE']).map((elem) => elem[2] ?? 0);
+                if (collections.some((c) => c != 0)) {
+                    expression['operand_collections'] = collections;
+                }
+                return expression;
             })
             .filter((expression) => expression['ops'].length > 0),
         'quirks': cfg['quirks'].map((q) => ({
@@ -487,7 +528,7 @@ function expand_usage_ranges(ranges) {
         for (let k = 0; k < range.count; k++) {
             const u = hex(range.usage + k, 8);
             if (!ignored_usages.has(u)) {
-                usage_set.add(u);
+                usage_set.add(join_usage(optional_field(range, 'collection', 0), range.usage + k));
             }
         }
     }
@@ -522,7 +563,6 @@ function set_config_ui_state() {
     document.getElementById('macro_entry_duration_input').value = config['macro_entry_duration'];
     document.getElementById('gpio_output_mode_dropdown').value = config['gpio_output_mode'];
     document.getElementById('input_labels_dropdown').value = config['input_labels'];
-    document.getElementById('input_labels_modal_dropdown').value = config['input_labels'];
     document.getElementById('normalize_gamepad_inputs_checkbox').checked = config['normalize_gamepad_inputs'];
     document.getElementById('custom_descriptor_settings').classList.toggle('d-none', config['our_descriptor_number'] != CUSTOM_DESCRIPTOR_NUMBER);
     document.getElementById('custom_descriptor_input').value = config['custom_descriptor'] ?? '';
@@ -1200,16 +1240,9 @@ function map_this_onclick(usage) {
     }
 }
 
-function set_label_groups_visibility() {
-    document.getElementById('source_usage_modal').querySelector('.mouse_usages').classList.toggle('d-none', config['input_labels'] != 0);
-    document.getElementById('source_usage_modal').querySelector('.gamepad_usages').classList.toggle('d-none', config['input_labels'] != 1);
-    usage_search_onchange(document.getElementById('source_usage_modal').querySelector('.usage_search_box'))();
-}
-
 function setup_usages_modals() {
     setup_usage_modal('source');
     setup_usage_modal('target');
-    set_label_groups_visibility();
 }
 
 function setup_usage_modal(source_or_target) {
@@ -1238,10 +1271,12 @@ function setup_usage_modal(source_or_target) {
 
     let known_usages;
     if (source_or_target == 'source') {
-        add_usage_buttons(usages['source_0']);
-        add_usage_buttons(usages['source_1']);
-        add_usage_buttons(usages['source']);
-        known_usages = { ...usages['source_0'], ...usages['source_1'], ...usages['source'] };
+        // Mouse, gamepad and keyboard usages in their top-level collections, the rest without one.
+        add_usage_buttons(usages['source_tlc']);
+        const other_source_usages = Object.fromEntries(
+            Object.entries(usages['source']).filter(([usage, def]) => def['class'] != 'keyboard'));
+        add_usage_buttons(other_source_usages);
+        known_usages = { ...usages['source_tlc'], ...other_source_usages };
     } else {
         add_usage_buttons(usages[config['our_descriptor_number']]);
         known_usages = usages[config['our_descriptor_number']];
@@ -1437,9 +1472,8 @@ function input_labels_onchange(element_id) {
     return function () {
         config['input_labels'] = parseInt(document.getElementById(element_id).value, 10);
         document.getElementById("input_labels_dropdown").value = config['input_labels'];
-        document.getElementById("input_labels_modal_dropdown").value = config['input_labels'];
         set_mappings_ui_state();
-        set_label_groups_visibility();
+        setup_usage_modal('source');
     }
 }
 
@@ -1509,8 +1543,26 @@ function layer_list_to_mask(layers) {
 }
 
 function readable_usage_name(usage, default_to_hex = true) {
-    if (usage in usages['source_' + config['input_labels']]) {
-        return usages['source_' + config['input_labels']][usage]['name'];
+    if (usage in usages['source_tlc']) {
+        return usages['source_tlc'][usage]['name'];
+    }
+    const split = split_usage(usage);
+    if (split.tlc != 0) {
+        return base_usage_name(hex(split.usage, 8), tlc_input_labels(split.tlc), false) || (default_to_hex ? usage : '');
+    }
+    return base_usage_name(usage, config['input_labels'], default_to_hex);
+}
+
+// "0x0001000500010035" -> "1:5:1:35" (collection page:id:usage page:id), "0x00090001" -> "9:1".
+function short_usage_hex(usage) {
+    const split = split_usage(usage);
+    const halves = (x) => [x >>> 16, x & 0xFFFF].map((h) => h.toString(16));
+    return [...(split.tlc != 0 ? halves(split.tlc) : []), ...halves(split.usage)].join(':');
+}
+
+function base_usage_name(usage, input_labels, default_to_hex) {
+    if (usage in usages['source_' + input_labels]) {
+        return usages['source_' + input_labels][usage]['name'];
     }
     if (usage in usages['source']) {
         return usages['source'][usage]['name'];
@@ -1573,7 +1625,7 @@ function set_forced_flags(mapping, mapping_container) {
     mapping_container.querySelector(".sticky_checkbox").disabled = false;
     mapping_container.querySelector(".tap_checkbox").disabled = false;
     mapping_container.querySelector(".hold_checkbox").disabled = false;
-    const usage_int = parseInt(mapping['source_usage'], 16);
+    const usage_int = split_usage(mapping['source_usage']).usage;
     if (((usage_int & 0xFFFF0000) >>> 0) == EXPR_USAGE_PAGE) {
         mapping_container.querySelector(".sticky_checkbox").checked = false;
         mapping_container.querySelector(".tap_checkbox").checked = false;
@@ -1594,7 +1646,8 @@ function switch_to_mappings_tab() {
 function expr_to_elems(expr) {
     const convert_elem = function (elem) {
         if (elem.toLowerCase().startsWith('0x')) {
-            return [ops["PUSH_USAGE"], parseInt(elem, 16)];
+            const usage = split_usage(elem);
+            return [ops["PUSH_USAGE"], usage.usage, usage.tlc];
         }
         if (/^[0-9-]/.test(elem)) {
             return [ops["PUSH"], parseInt(elem, 10)];
@@ -1619,13 +1672,14 @@ function input_report_received(event) {
         document.querySelectorAll('.monitor_row').forEach((element) => {
             element.classList.remove('bg-light');
         });
-        // Six items: usage (4 bytes), value (4), port path (2).
-        for (let i = 0; i < 6; i++) {
-            const usage = "0x" + event.data.getUint32(i * 10, true).toString(16).padStart(8, "0");
-            const value = event.data.getInt32(i * 10 + 4, true);
-            const port = event.data.getUint16(i * 10 + 8, true);
-            if (usage != 0) {
-                update_monitor_ui(usage, value, port);
+        // Four items: top-level collection (4 bytes), usage (4), value (4), port path (2).
+        for (let i = 0; i < 4; i++) {
+            const tlc = event.data.getUint32(i * 14, true);
+            const usage_int = event.data.getUint32(i * 14 + 4, true);
+            const value = event.data.getInt32(i * 14 + 8, true);
+            const port = event.data.getUint16(i * 14 + 12, true);
+            if (usage_int != 0) {
+                update_monitor_ui(join_usage(tlc, usage_int), value, port);
             }
         }
     }
@@ -1638,7 +1692,8 @@ function update_monitor_ui(usage, value, port) {
         const template = document.getElementById("monitor_template");
         const container = document.getElementById("monitor_container");
         element = template.content.cloneNode(true).firstElementChild;
-        element.querySelector('.monitor_usage .usage_label').innerText = usage;
+        element.querySelector('.monitor_usage .usage_label').innerText = short_usage_hex(usage);
+        element.querySelector('.monitor_usage .usage_label').title = usage;
         const port_badge = element.querySelector('.monitor_usage .hub_port_badge');
         port_badge.innerText = port_path_to_string(port);
         port_badge.title = 'Port ' + port_path_to_string(port);

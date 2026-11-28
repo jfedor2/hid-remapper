@@ -95,7 +95,9 @@ You can put `/* comments */` in expressions, but they are not saved to the devic
 
 ## Tips and tricks
 
-Use `input_state` to fetch the state of relative usages like a mouse axis and non-binary absolute usages like a D-pad or an analog stick or trigger. Use `input_state_binary` to fetch the state of binary absolute usages (buttons).
+Use `input_state` to fetch the state of relative usages like a mouse axis and non-binary absolute usages like a D-pad or an analog stick or trigger. Use `input_state_binary` to fetch the state of binary absolute usages (buttons). (With several devices plugged in, `input_state` also gives 0 or 1 for buttons.)
+
+Mice and game controllers use some of the same usage codes, like 0x00010030 for the X axis. To fetch only the game controller's, put its top-level collection in front of the usage code (see `0x00120034` below), the same way the input of a mapping can be given with the collection the Monitor shows.
 
 The values stored on the stack and in registers are 32-bit integers that are multiplied by 1000 to simulate fractional values. Therefore it is impossible to put 0.0001 on the stack. If you want to multiply a value by 0.0001, first multiply it by 0.001 and then by 0.1.
 
@@ -115,7 +117,7 @@ Here's a list of all operations that can be used in an expression. Each operatio
 | Operation | Input | Output | Notes |
 | --- | --- | --- | --- |
 | `12345` | | 12345 | Puts the value on the stack. |
-| `0x00120034` | | 0x00120034 | Puts the value on the stack. Use for usage codes. |
+| `0x00120034` | | 0x00120034 | Puts the value on the stack. Use for usage codes. A usage code can also be 16 hex digits, the top-level collection followed by the usage, like `0x0001000500010030` for the X axis of a game pad (Game Pad is 0x00010005, Mouse 0x00010002, Joystick 0x00010004). The `input_state` etc. operation that follows then only fetches the input from devices' inputs in that collection. |
 | `input_state` | _usage_ | state of _usage_ input | |
 | `input_state_binary` | _usage_ | state of _usage_ input | Use for buttons. |
 | `input_state_scaled` | _usage_ | state of _usage_ input | Scaled to 0-255 range for non-binary absolute usages. |

@@ -1057,7 +1057,7 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             .is_relative = false,
             .logical_minimum = 0,
         };
-        usage_map[1][0x00090006].tlc_class = TlcClass::POINTER;
+        usage_map[1][0x00090006].tlc = intern_tlc(0x00010002);  // Mouse
     }
 
     // Buttons Fn1, Fn2, Fn3 are described as constants (padding) in the descriptor.
@@ -1097,9 +1097,9 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             .is_relative = false,
             .logical_minimum = 0,
         };
-        usage_map[1][0x00090006].tlc_class = TlcClass::POINTER;
-        usage_map[1][0x00090007].tlc_class = TlcClass::POINTER;
-        usage_map[1][0x00090008].tlc_class = TlcClass::POINTER;
+        usage_map[1][0x00090006].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[1][0x00090007].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[1][0x00090008].tlc = intern_tlc(0x00010002);  // Mouse
     }
 
     // Buttons Fn1, Fn2, Fn3 don't work because Usage Maximum=5 when it should be 8
@@ -1128,9 +1128,9 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             .is_relative = false,
             .logical_minimum = 0,
         };
-        usage_map[1][0x00090006].tlc_class = TlcClass::POINTER;
-        usage_map[1][0x00090007].tlc_class = TlcClass::POINTER;
-        usage_map[1][0x00090008].tlc_class = TlcClass::POINTER;
+        usage_map[1][0x00090006].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[1][0x00090007].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[1][0x00090008].tlc = intern_tlc(0x00010002);  // Mouse
     }
 
     // Top left and top right buttons use vendor-specific usages.
@@ -1153,8 +1153,8 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             .is_relative = false,
             .logical_minimum = 0,
         };
-        usage_map[0][0x00090003].tlc_class = TlcClass::POINTER;
-        usage_map[0][0x00090004].tlc_class = TlcClass::POINTER;
+        usage_map[0][0x00090003].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[0][0x00090004].tlc = intern_tlc(0x00010002);  // Mouse
     }
 
     // Buttons 2-4 don't work because Usage Maximum=1 when it should be 4
@@ -1183,9 +1183,9 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             .is_relative = false,
             .logical_minimum = 0,
         };
-        usage_map[0][0x00090002].tlc_class = TlcClass::POINTER;
-        usage_map[0][0x00090003].tlc_class = TlcClass::POINTER;
-        usage_map[0][0x00090004].tlc_class = TlcClass::POINTER;
+        usage_map[0][0x00090002].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[0][0x00090003].tlc = intern_tlc(0x00010002);  // Mouse
+        usage_map[0][0x00090004].tlc = intern_tlc(0x00010002);  // Mouse
     }
 
     // SpaceMouse says its usages are relative, but they're not.
@@ -1957,7 +1957,7 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
         // descriptor, hence the quirk), so everything in them belongs to a gamepad.
         for (auto report_id : { 66, 69 }) {
             for (auto& [usage, usage_def] : usage_map[report_id]) {
-                usage_def.tlc_class = TlcClass::GAMEPAD;
+                usage_def.tlc = intern_tlc(0x00010005);  // Game Pad
             }
         }
     }

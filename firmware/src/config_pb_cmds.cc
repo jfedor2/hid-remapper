@@ -123,6 +123,10 @@ static bool encode_usage_ranges(pb_ostream_t* stream, const pb_field_t* field, v
         hid_remapper_UsageRange r = hid_remapper_UsageRange_init_zero;
         r.usage = range.usage;
         r.count = range.count;
+        if (range.tlc != 0) {
+            r.has_collection = true;
+            r.collection = tlc_usage(range.tlc);
+        }
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_UsageRange_fields, &r)) {
             return false;
@@ -163,6 +167,7 @@ static bool encode_device_info(uint32_t* length) {
     info.variant = REMAPPER_VARIANT;
     strncpy(info.board, REMAPPER_BOARD, sizeof(info.board) - 1);
 
+    info.features[info.features_count++] = hid_remapper_Feature_FEATURE_SOURCE_COLLECTION;
     info.features[info.features_count++] = hid_remapper_Feature_FEATURE_MONITOR;
     if (get_gpio_valid_pins_mask() != 0) {
         info.features[info.features_count++] = hid_remapper_Feature_FEATURE_GPIO;

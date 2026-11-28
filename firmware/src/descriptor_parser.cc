@@ -39,7 +39,7 @@ void mark_usage(
     uint32_t index = 0,
     uint32_t count = 0,
     uint32_t usage_maximum = 0,
-    TlcClass tlc_class = TlcClass::UNKNOWN) {
+    uint8_t tlc = 0) {
     if (bitpos >= (8 * ((report_id == 0) ? 64 : 63))) {
         // We don't currently handle reports longer than 64 bytes so let's save some memory.
         // It's probably a broken descriptor anyway.
@@ -53,27 +53,13 @@ void mark_usage(
             .bitpos = bitpos,
             .is_relative = is_relative,
             .is_array = is_array,
-            .tlc_class = tlc_class,
+            .tlc = tlc,
             .logical_minimum = logical_minimum,
             .logical_maximum = logical_maximum,
             .index = index,
             .count = count,
             .usage_maximum = usage_maximum,
         });
-}
-
-static TlcClass tlc_class_for_usage(uint32_t usage) {
-    switch (usage) {
-        case 0x00010001:  // Pointer
-        case 0x00010002:  // Mouse
-            return TlcClass::POINTER;
-        case 0x00010004:  // Joystick
-        case 0x00010005:  // Game Pad
-        case 0x00010008:  // Multi-axis Controller
-            return TlcClass::GAMEPAD;
-        default:
-            return TlcClass::UNKNOWN;
-    }
 }
 
 void assign_interface_index(uint16_t interface) {
@@ -245,7 +231,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
     bool have_usage_minimum = false;
     bool have_usage_maximum = false;
     uint32_t collection_depth = 0;
-    TlcClass tlc_class = TlcClass::UNKNOWN;
+    uint8_t tlc = 0;  // the top-level collection we're in
 
     std::unordered_map<ReportType, std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>*> usage_map;
     usage_map[ReportType::INPUT] = &input_usage_map;
@@ -330,7 +316,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                                 0,
                                 0,
                                 0,
-                                tlc_class);
+                                tlc);
 
                             if (usage < usage_maximum.usage) {
                                 usage++;
@@ -363,7 +349,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                                 0,
                                 0,
                                 0,
-                                tlc_class);
+                                tlc);
 
                             pos += g.report_size;
                         }
@@ -388,7 +374,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                             g.logical_minimum,
                             g.report_count,
                             effective_usage_maximum,
-                            tlc_class);
+                            tlc);
                     } else if (!usages.empty()) {
                         // Indexes past the end of the usage list don't map to
                         // anything new, so stop there (the logical range can be huge).
@@ -409,7 +395,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                                 index,
                                 g.report_count,
                                 0,
-                                tlc_class);
+                                tlc);
                         }
                     }
                     pos += g.report_size * g.report_count;
@@ -423,7 +409,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
             case HID_COLLECTION:
                 apply_last_usage_page(usages, usage_minimum, usage_maximum, g.usage_page);
                 if (collection_depth == 0) {
-                    tlc_class = usages.empty() ? TlcClass::UNKNOWN : tlc_class_for_usage(usages.front().usage);
+                    tlc = usages.empty() ? 0 : intern_tlc(usages.front().usage);
                 }
                 collection_depth++;
                 clear_local_items();
@@ -432,7 +418,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                 if (collection_depth > 0) {
                     collection_depth--;
                     if (collection_depth == 0) {
-                        tlc_class = TlcClass::UNKNOWN;
+                        tlc = 0;
                     }
                 }
                 clear_local_items();
