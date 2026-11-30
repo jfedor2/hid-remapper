@@ -1,5 +1,6 @@
 #include "config_pb.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <new>
 #include <utility>
@@ -42,7 +43,7 @@ static const uint8_t MAPPING_FLAG_TAP = 1 << 1;
 static const uint8_t MAPPING_FLAG_HOLD = 1 << 2;
 
 static const uint32_t DEFAULT_SCALING = 1000;
-static const uint8_t MAX_OP = (uint8_t) Op::PUSH_USAGE;
+static const uint8_t MAX_OP = (uint8_t) Op::COMMENT;
 
 // Everything a Config message sets, decoded and validated before any of it
 // replaces the current config. Starts out with the defaults.
@@ -175,12 +176,15 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
     }
 
     std::vector<expr_elem_t> elems;
-    elems.reserve(ops.size());
+    elems.reserve(ops.size() - std::count(ops.begin(), ops.end(), (uint32_t) Op::COMMENT));
     size_t next_operand = 0;
     size_t next_usage = 0;
     for (uint32_t op : ops) {
         if (op > MAX_OP) {
             return false;
+        }
+        if ((Op) op == Op::COMMENT) {
+            continue;
         }
         uint32_t val = 0;
         uint8_t tlc = 0;

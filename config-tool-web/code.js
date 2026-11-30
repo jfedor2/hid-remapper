@@ -105,6 +105,7 @@ const ops = {
     "DEADZONE": 53,
     "DEADZONE2": 54,
     "PUSH_USAGE": 55,
+    "COMMENT": 56,
 };
 
 const opcodes = Object.fromEntries(Object.entries(ops).map(([key, value]) => [value, key]));
@@ -411,6 +412,7 @@ function config_from_pb(c, pb) {
     const push = pb.ExprOp.values.PUSH;
     const push_hex = pb.ExprOp.values.PUSH_HEX;
     const push_usage = pb.ExprOp.values.PUSH_USAGE;
+    const comment_op = pb.ExprOp.values.COMMENT;
 
     let macros = Array.from({ length: NMACROS }, () => []);
     for (const macro of c.macros) {
@@ -427,6 +429,7 @@ function config_from_pb(c, pb) {
         }
         let operand = 0;
         let usage_operand = 0;
+        let comment = 0;
         expressions[expression.index] = expression.ops.map((op) => {
             if (op == push) {
                 return (expression.operands[operand++] | 0).toString();
@@ -435,6 +438,9 @@ function config_from_pb(c, pb) {
                 const collection = expression.operand_collections?.[usage_operand++] ?? 0;
                 const usage = join_usage(collection, expression.operands[operand++]);
                 return (op == push_usage) ? usage_text(usage) : usage;
+            }
+            if (op == comment_op) {
+                return '/*' + (expression.comments[comment++] ?? '').replaceAll('*/', '* /') + '*/';
             }
             return opcodes[op].toLowerCase();
         }).join(' ');
@@ -533,6 +539,9 @@ function config_to_pb(cfg) {
                     'operands': elems
                         .filter((elem) => [ops['PUSH'], ops['PUSH_HEX'], ops['PUSH_USAGE']].includes(elem[0]))
                         .map((elem) => elem[1] >>> 0),
+                    'comments': elems
+                        .filter((elem) => elem[0] == ops['COMMENT'])
+                        .map((elem) => elem[1]),
                 };
                 const collections = elems.filter((elem) => [ops['PUSH_HEX'], ops['PUSH_USAGE']].includes(elem[0])).map((elem) => elem[2] ?? 0);
                 if (collections.some((c) => c != 0)) {
@@ -1224,7 +1233,7 @@ function expression_onchange(i) {
             }
             return Math.round(x * 1000).toString();
         }
-        if ((op.toUpperCase() in ops) && !['PUSH', 'PUSH_HEX', 'PUSH_USAGE'].includes(op.toUpperCase())) {
+        if ((op.toUpperCase() in ops) && !['PUSH', 'PUSH_HEX', 'PUSH_USAGE', 'COMMENT'].includes(op.toUpperCase())) {
             return op.toLowerCase();
         }
         throw new Error('Invalid expression: "' + op + '"');
@@ -1751,6 +1760,7 @@ function switch_to_mappings_tab() {
     bootstrap.Tab.getOrCreateInstance(document.getElementById("nav-mappings-tab")).show();
 }
 
+// Elements are [op], [op, value], [op, value, collection] or [COMMENT, text].
 function expr_to_elems(expr) {
     const convert_elem = function (elem) {
         if (is_usage(elem)) {
@@ -1760,13 +1770,20 @@ function expr_to_elems(expr) {
         if (/^[0-9-]/.test(elem)) {
             return [ops["PUSH"], parseInt(elem, 10)];
         }
-        if (elem.toUpperCase() in ops) {
+        if ((elem.toUpperCase() in ops) && (elem.toUpperCase() != "COMMENT")) {
             return [ops[elem.toUpperCase()]];
         }
         throw new Error('Invalid expression: "' + elem + '"');
     }
 
-    return [...expr.matchAll(expr_re).map(x => x[2])].join('').split(/\s+/).filter((x) => (x.length > 0)).map(convert_elem);
+    let elems = [];
+    for (const [, comment, text] of expr.matchAll(expr_re)) {
+        if (comment) {
+            elems.push([ops["COMMENT"], comment.slice(2, -2)]);
+        }
+        elems.push(...text.split(/\s+/).filter((x) => (x.length > 0)).map(convert_elem));
+    }
+    return elems;
 }
 
 function validate_ui_expressions() {

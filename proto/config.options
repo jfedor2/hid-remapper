@@ -4,6 +4,10 @@
 # so the decoded message doesn't need room for the longest there can be.
 # Sizes are only given where a small static array is simpler.
 
+# The firmware doesn't need comments: tools get them back because reading
+# the config returns the bytes that were written.
+hid_remapper.Expression.comments type:FT_IGNORE
+
 hid_remapper.HardwareConfig.board max_size:32
 hid_remapper.UsbHostPorts.dp_pins max_count:4
 

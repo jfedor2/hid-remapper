@@ -96,7 +96,7 @@ Flash itself is the staging buffer, and the running config always lives in one o
   - **with the persist flag:** program the header page with `sequence = persisted sequence + 1`. The target slot becomes the persisted slot as well, and the one it replaced becomes the next write's target.
   - **without it:** leave the header page erased. The running config lives in an unpersisted slot, and the next boot ignores it and loads the persisted one.
 - **`PERSIST`:** programs the header of the running slot, if that slot isn't persisted yet. The header page is erased, so it's a single page program with no erase and no retransfer.
-- **Read:** `READ_BEGIN(0)` returns the length and CRC of the running slot, and `READ_CHUNK` reads straight from flash. So tools get back exactly what was written.
+- **Read:** `READ_BEGIN(0)` returns the length and CRC of the running slot, and `READ_CHUNK` reads straight from flash. So tools get back exactly what was written, including what the firmware skips when it decodes the config (comments in expressions).
 
 Nothing else is needed to keep an applied-but-not-persisted config from loading at boot: its header never gets written.
 

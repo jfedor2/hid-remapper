@@ -103,6 +103,9 @@ message Expression {
     // state ops that get that value read the input from that collection.
     // Absent (or shorter) = 0 for the rest.
     repeated fixed32 operand_collections = 4 [packed = true];
+    // What's between the /* and the */ of each COMMENT op, in order. Only for
+    // the tools, the firmware skips both the ops and the text.
+    repeated string comments = 5;
 }
 
 message Quirk {
@@ -296,4 +299,5 @@ enum ExprOp {
     DEADZONE = 53;
     DEADZONE2 = 54;
     PUSH_USAGE = 55;  // a usage as is; the tool writes it as 9:1
+    COMMENT = 56;     // does nothing; the text is in Expression.comments
 }
