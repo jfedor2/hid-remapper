@@ -26,6 +26,7 @@ const DEFAULT_TAP_HOLD_THRESHOLD = 200000;
 const DEFAULT_GPIO_DEBOUNCE_TIME = 5;
 const DEFAULT_SCALING = 1000;
 const DEFAULT_MACRO_ENTRY_DURATION = 1;
+const MAX_MACRO_ENTRY_DURATION = 65535;
 const CUSTOM_DESCRIPTOR_NUMBER = 6;
 const CUSTOM_DESCRIPTOR_MAX_SIZE = 1024;
 const STATUS_DECODE_ERROR = 6;
@@ -139,7 +140,6 @@ let config = {
     'interval_override': 0,
     'our_descriptor_number': 0,
     'ignore_auth_dev_inputs': false,
-    'macro_entry_duration': DEFAULT_MACRO_ENTRY_DURATION,
     'gpio_output_mode': 0,
     'input_labels': 0,
     'normalize_gamepad_inputs': true,
@@ -157,10 +157,7 @@ let config = {
         'source_port': ANY_PORT,
         'target_port': ANY_PORT,
     }],
-    macros: [
-        [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [],
-        [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []
-    ],
+    macros: [],
     expressions: [
         '', '', '', '', '', '', '', ''
     ],
@@ -202,7 +199,6 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("partial_scroll_timeout_input").addEventListener("change", partial_scroll_timeout_onchange);
     document.getElementById("tap_hold_threshold_input").addEventListener("change", tap_hold_threshold_onchange);
     document.getElementById("gpio_debounce_time_input").addEventListener("change", gpio_debounce_time_onchange);
-    document.getElementById("macro_entry_duration_input").addEventListener("change", macro_entry_duration_onchange);
     for (let i = 0; i < NLAYERS; i++) {
         document.getElementById("unmapped_passthrough_checkbox" + i).addEventListener("change", unmapped_passthrough_onchange);
     }
@@ -436,9 +432,13 @@ function config_from_pb(c, pb) {
     let macros = [];
     for (const macro of c.macros) {
         if (macro.index < MAX_NUMBERED) {
-            pad(macros, macro.index + 1, () => []);
-            macros[macro.index] = macro.entries.map((entry) =>
-                entry.usages.map((usage, i) => join_usage(entry.collections?.[i] ?? 0, usage)));
+            pad(macros, macro.index + 1, empty_macro);
+            macros[macro.index] = {
+                'entry_duration': macro.entry_duration + 1,
+                'repeating': macro.repeating,
+                'entries': macro.entries.map((entry) =>
+                    entry.usages.map((usage, i) => join_usage(entry.collections?.[i] ?? 0, usage))),
+            };
         }
     }
 
@@ -476,7 +476,6 @@ function config_from_pb(c, pb) {
         'interval_override': optional_field(c, 'interval_override', 0),
         'our_descriptor_number': optional_field(c, 'our_descriptor_number', 0),
         'ignore_auth_dev_inputs': optional_field(c, 'ignore_auth_dev_inputs', false),
-        'macro_entry_duration': optional_field(c, 'macro_entry_duration', DEFAULT_MACRO_ENTRY_DURATION - 1) + 1,
         'gpio_output_mode': optional_field(c, 'gpio_output_mode', 0),
         'input_labels': config['input_labels'],  // a UI setting, not stored on the device
         'normalize_gamepad_inputs': optional_field(c, 'normalize_gamepad_inputs', true),
@@ -541,7 +540,9 @@ function config_to_pb(cfg) {
         'macros': cfg['macros']
             .map((macro, i) => ({
                 'index': i,
-                'entries': macro.map((entry) => {
+                'entry_duration': macro['entry_duration'] - 1,
+                'repeating': macro['repeating'],
+                'entries': macro['entries'].map((entry) => {
                     const items = entry.map(split_usage);
                     const macro_entry = { 'usages': items.map((item) => item.usage) };
                     if (items.some((item) => item.tlc != 0)) {
@@ -595,7 +596,6 @@ function config_to_pb(cfg) {
         'gpio_debounce_time_ms': cfg['gpio_debounce_time_ms'],
         'interval_override': cfg['interval_override'],
         'our_descriptor_number': cfg['our_descriptor_number'],
-        'macro_entry_duration': cfg['macro_entry_duration'] - 1,
         'ignore_auth_dev_inputs': cfg['ignore_auth_dev_inputs'],
         'gpio_output_mode': cfg['gpio_output_mode'],
         'normalize_gamepad_inputs': cfg['normalize_gamepad_inputs'],
@@ -644,7 +644,6 @@ function set_config_ui_state() {
     document.getElementById('interval_override_dropdown').value = config['interval_override'];
     document.getElementById('our_descriptor_number_dropdown').value = config['our_descriptor_number'];
     document.getElementById('ignore_auth_dev_inputs_checkbox').checked = config['ignore_auth_dev_inputs'];
-    document.getElementById('macro_entry_duration_input').value = config['macro_entry_duration'];
     document.getElementById('gpio_output_mode_dropdown').value = config['gpio_output_mode'];
     document.getElementById('input_labels_dropdown').value = config['input_labels'];
     document.getElementById('normalize_gamepad_inputs_checkbox').checked = config['normalize_gamepad_inputs'];
@@ -718,9 +717,11 @@ function set_macros_ui_state() {
     let macro_i = 0;
     for (const macro of config['macros']) {
         const macro_element = document.getElementById('macro_' + macro_i);
+        macro_element.querySelector('.macro_entry_duration_input').value = macro['entry_duration'];
+        macro_element.querySelector('.macro_repeating_checkbox').checked = macro['repeating'];
         const macro_entries = macro_element.querySelector('.macro_entries');
         clear_children(macro_entries);
-        for (const entry of macro) {
+        for (const entry of macro['entries']) {
             const entry_element = add_macro_entry(macro_element);
             for (const item of entry) {
                 const item_element = add_macro_item(entry_element);
@@ -851,7 +852,13 @@ function set_ui_state() {
             mapping['target_usage'] = as_target(mapping['target_usage']);
             mapping['source_usage'] = as_source(mapping['source_usage']);
         }
-        config['macros'] = config['macros'].map((macro) => macro.map((entry) => entry.map(as_target)));
+        // There was one step duration for all macros.
+        config['macros'] = config['macros'].map((macro) => ({
+            'entry_duration': config['macro_entry_duration'] ?? DEFAULT_MACRO_ENTRY_DURATION,
+            'repeating': false,
+            'entries': macro.map((entry) => entry.map(as_target)),
+        }));
+        delete config['macro_entry_duration'];
         config['expressions'] = config['expressions'].map((expr) =>
             expr.replace(/(^|\s)(0x[0-9a-f]{1,8})(?=\s|$)/gi, (match, space, usage) => space + as_source(usage)));
         // input_state was renamed input_state_raw and input_state_scaled took its name
@@ -865,7 +872,7 @@ function set_ui_state() {
         config['version'] = CONFIG_VERSION;
     }
 
-    pad(config['macros'], MIN_MACROS, () => []);
+    pad(config['macros'], MIN_MACROS, empty_macro);
     pad(config['expressions'], MIN_EXPRESSIONS, () => '');
 
     set_config_ui_state();
@@ -982,7 +989,10 @@ function convert_usages(cfg, convert) {
         mapping['target_usage'] = convert_if_usage(mapping['target_usage']);
     }
     if (Array.isArray(cfg['macros'])) {
-        cfg['macros'] = cfg['macros'].map((macro) => macro.map((entry) => entry.map(convert_if_usage)));
+        const convert_entries = (entries) => entries.map((entry) => entry.map(convert_if_usage));
+        cfg['macros'] = cfg['macros'].map((macro) => Array.isArray(macro) ?
+            convert_entries(macro) :  // older files
+            { ...macro, 'entries': convert_entries(macro['entries']) });
     }
     for (const quirk of cfg['quirks'] ?? []) {
         quirk['usage'] = convert_if_usage(quirk['usage']);
@@ -1519,7 +1529,7 @@ function update_add_buttons() {
 
 function add_macro_onclick() {
     if (config['macros'].length < max_macros()) {
-        config['macros'].push([]);
+        config['macros'].push(empty_macro());
         set_macro_count(config['macros'].length);
     }
 }
@@ -1548,6 +1558,17 @@ function set_macro_count(count) {
         clone.querySelector('.accordion-button').setAttribute('data-bs-target', '#collapse_' + i);
         clone.querySelector('.accordion-button').querySelector('.macro_name').innerText = 'Macro ' + (i + 1);
         clone.querySelector('.accordion-collapse').id = 'collapse_' + i;
+        for (const [name, control] of [['macro_entry_duration', 'input'], ['macro_repeating', 'checkbox']]) {
+            const element = clone.querySelector('.' + name + '_' + control);
+            element.id = name + '_' + control + i;
+            element.addEventListener("change", set_macros_config_from_ui_state);
+            clone.querySelector('.' + name + '_label').htmlFor = element.id;
+        }
+        const duration_input = clone.querySelector('.macro_entry_duration_input');
+        duration_input.value = DEFAULT_MACRO_ENTRY_DURATION;
+        duration_input.addEventListener("change", () => {
+            duration_input.value = parse_macro_entry_duration(duration_input.value);
+        });
         clone.querySelector('.add_macro_entry').addEventListener("click", () => {
             const entry_element = add_macro_entry(clone);
             add_macro_item(entry_element);
@@ -1594,8 +1615,12 @@ function set_macros_config_from_ui_state() {
     const nmacros = config['macros'].length;
     config['macros'] = [];
     for (let i = 0; i < nmacros; i++) {
-        let macro = [];
         const macro_element = document.querySelector('#macro_' + i);
+        let macro = {
+            'entry_duration': parse_macro_entry_duration(macro_element.querySelector('.macro_entry_duration_input').value),
+            'repeating': macro_element.querySelector('.macro_repeating_checkbox').checked,
+            'entries': [],
+        };
         for (const entry_element of macro_element.querySelectorAll('.macro_entry')) {
             let entry = [];
             for (const item_element of entry_element.querySelectorAll('.macro_item_usage')) {
@@ -1604,7 +1629,7 @@ function set_macros_config_from_ui_state() {
                     entry.push(usage);
                 }
             }
-            macro.push(entry);
+            macro['entries'].push(entry);
         }
         config['macros'].push(macro);
     }
@@ -1684,18 +1709,17 @@ function normalize_gamepad_inputs_onchange() {
     config['normalize_gamepad_inputs'] = document.getElementById("normalize_gamepad_inputs_checkbox").checked;
 }
 
-function macro_entry_duration_onchange() {
-    let value = parseInt(document.getElementById("macro_entry_duration_input").value, 10);
-    if (isNaN(value)) {
-        value = DEFAULT_MACRO_ENTRY_DURATION;
-    }
-    if (value < 1) {
-        value = 1;
-    }
-    if (value > 256) {
-        value = 256;
-    }
-    config['macro_entry_duration'] = value;
+function empty_macro() {
+    return {
+        'entry_duration': DEFAULT_MACRO_ENTRY_DURATION,
+        'repeating': false,
+        'entries': [],
+    };
+}
+
+function parse_macro_entry_duration(text) {
+    const value = parseInt(text, 10);
+    return isNaN(value) ? DEFAULT_MACRO_ENTRY_DURATION : Math.min(Math.max(value, 1), MAX_MACRO_ENTRY_DURATION);
 }
 
 function input_labels_onchange(element_id) {

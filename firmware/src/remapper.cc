@@ -131,7 +131,7 @@ uint8_t layer_state_mask = 1;
 std::vector<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
 
 struct macro_entry_t {
-    uint8_t duration_left;
+    uint16_t duration_left;
     std::vector<macro_usage_t> items;
 };
 
@@ -957,7 +957,7 @@ void set_mapping_from_config() {
 
     my_mutex_enter(MutexId::MACROS);
     for (auto const& macro : macros) {
-        for (auto const& usages : macro) {
+        for (auto const& usages : macro.entries) {
             for (auto const& item : usages) {
                 if (is_ours(item.usage, item.tlc, GPIO_USAGE_PAGE)) {
                     uint16_t pin = item.usage & 0xFFFF;
@@ -1695,18 +1695,28 @@ void process_mapping() {
     }
 
     // queue triggered macros
+    // Repeating macros go in the queue again when everything in it is done. If several
+    // are triggered, they all do, so that they take turns.
+    bool queue_repeating = macro_queue.empty();
     for (auto const& rev_map : reverse_mapping_macros) {
-        uint16_t macro = (rev_map.target & 0xFFFF) - 1;
-        if (macro >= macros.size()) {
+        uint16_t macro_idx = (rev_map.target & 0xFFFF) - 1;
+        if (macro_idx >= macros.size()) {
             continue;
         }
+        macro_t const& macro = macros[macro_idx];
         for (auto const& map_source : rev_map.sources) {
-            if ((layer_state_mask & map_source.layer_mask) && pressed(map_source.input)) {
+            if (!(layer_state_mask & map_source.layer_mask)) {
+                continue;
+            }
+            if (macro.repeating ? (queue_repeating && (mapping_value(map_source.input) != 0)) : pressed(map_source.input)) {
                 my_mutex_enter(MutexId::MACROS);
-                for (auto const& usages : macros[macro]) {
-                    macro_queue.push((macro_entry_t){ duration_left : macro_entry_duration, items : usages });
+                for (auto const& usages : macro.entries) {
+                    macro_queue.push((macro_entry_t){ duration_left : macro.entry_duration, items : usages });
                 }
                 my_mutex_exit(MutexId::MACROS);
+                if (macro.repeating) {
+                    break;
+                }
             }
         }
     }

@@ -328,6 +328,16 @@ struct __attribute__((packed)) macro_usage_t {
     uint8_t tlc;
 };
 
+struct macro_t {
+    std::vector<std::vector<macro_usage_t>> entries;
+    uint16_t entry_duration = 0;  // 0 means 1ms
+    bool repeating = false;
+
+    bool empty() const {
+        return entries.empty();
+    }
+};
+
 struct __attribute__((packed)) config_version_t {
     uint8_t version;
 };

@@ -14,6 +14,9 @@
 #define LEGACY_NMACROS 32
 #define LEGACY_NEXPRESSIONS 8
 
+// Older configs have one for all macros.
+static uint8_t legacy_macro_entry_duration = 0;
+
 const uint8_t CONFIG_VERSION = 18;
 
 const uint8_t CONFIG_FLAG_UNMAPPED_PASSTHROUGH = 0x01;
@@ -97,7 +100,7 @@ static void add_legacy_tlcs() {
     }
     my_mutex_enter(MutexId::MACROS);
     for (auto& macro : macros) {
-        for (auto& entry : macro) {
+        for (auto& entry : macro.entries) {
             for (auto& item : entry) {
                 item.tlc = legacy_target_tlc(item.usage);
             }
@@ -138,17 +141,17 @@ void load_config_v3_v4(const uint8_t* persisted_config) {
         const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v4_t) + config->mapping_count * sizeof(mapping_config10_t));
         my_mutex_enter(MutexId::MACROS);
         for (int i = 0; i < LEGACY_NMACROS_8; i++) {
-            macros[i].clear();
+            macros[i].entries.clear();
             uint8_t macro_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].reserve(macro_len);
+            macros[i].entries.reserve(macro_len);
             for (int j = 0; j < macro_len; j++) {
                 uint8_t entry_len = *macros_config_ptr;
                 macros_config_ptr++;
-                macros[i].push_back({});
-                macros[i].back().reserve(entry_len);
+                macros[i].entries.push_back({});
+                macros[i].entries.back().reserve(entry_len);
                 for (int k = 0; k < entry_len; k++) {
-                    macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                    macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                     macros_config_ptr += sizeof(macro_item_t);
                 }
             }
@@ -172,17 +175,17 @@ void load_config_v5(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v5_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS_8; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -205,17 +208,17 @@ void load_config_v6(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v6_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS_8; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -261,17 +264,17 @@ void load_config_v7_v8(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v7_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -320,17 +323,17 @@ void load_config_v9(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v9_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -372,7 +375,7 @@ void load_config_v10(const uint8_t* persisted_config) {
     if (our_descriptor_number >= NOUR_DESCRIPTORS) {
         our_descriptor_number = 0;
     }
-    macro_entry_duration = config->macro_entry_duration;
+    legacy_macro_entry_duration = config->macro_entry_duration;
     mapping_config10_t* buffer_mappings = (mapping_config10_t*) (persisted_config + sizeof(persist_config_v10_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
         config_mappings.push_back(mapping_config_10_to_11(buffer_mappings[i]));
@@ -381,17 +384,17 @@ void load_config_v10(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v10_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -433,7 +436,7 @@ void load_config_v11(const uint8_t* persisted_config) {
     if (our_descriptor_number >= NOUR_DESCRIPTORS) {
         our_descriptor_number = 0;
     }
-    macro_entry_duration = config->macro_entry_duration;
+    legacy_macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v11_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
         config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
@@ -442,17 +445,17 @@ void load_config_v11(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v11_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -493,7 +496,7 @@ void load_config_v12(const uint8_t* persisted_config) {
     if (our_descriptor_number >= NOUR_DESCRIPTORS) {
         our_descriptor_number = 0;
     }
-    macro_entry_duration = config->macro_entry_duration;
+    legacy_macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v12_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
         config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
@@ -502,17 +505,17 @@ void load_config_v12(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v12_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -561,7 +564,7 @@ void load_config_v13(const uint8_t* persisted_config) {
     if (our_descriptor_number >= NOUR_DESCRIPTORS) {
         our_descriptor_number = 0;
     }
-    macro_entry_duration = config->macro_entry_duration;
+    legacy_macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v13_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
         config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
@@ -570,17 +573,17 @@ void load_config_v13(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v13_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -719,7 +722,7 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
     if (our_descriptor_number >= NOUR_DESCRIPTORS) {
         our_descriptor_number = 0;
     }
-    macro_entry_duration = config->macro_entry_duration;
+    legacy_macro_entry_duration = config->macro_entry_duration;
     mapping_config11_t* buffer_mappings = (mapping_config11_t*) (persisted_config + sizeof(persist_config_v18_t));
     for (uint32_t i = 0; i < config->mapping_count; i++) {
         config_mappings.push_back(mapping_from_legacy(buffer_mappings[i]));
@@ -728,17 +731,17 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v18_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
     for (int i = 0; i < LEGACY_NMACROS; i++) {
-        macros[i].clear();
+        macros[i].entries.clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
-        macros[i].reserve(macro_len);
+        macros[i].entries.reserve(macro_len);
         for (int j = 0; j < macro_len; j++) {
             uint8_t entry_len = *macros_config_ptr;
             macros_config_ptr++;
-            macros[i].push_back({});
-            macros[i].back().reserve(entry_len);
+            macros[i].entries.push_back({});
+            macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -781,6 +784,9 @@ bool load_config(const uint8_t* persisted_config) {
     bool loaded = load_legacy_config(persisted_config);
     my_mutex_enter(MutexId::MACROS);
     drop_empty(macros);
+    for (auto& macro : macros) {
+        macro.entry_duration = legacy_macro_entry_duration;
+    }
     my_mutex_exit(MutexId::MACROS);
     my_mutex_enter(MutexId::EXPRESSIONS);
     drop_empty(expressions);

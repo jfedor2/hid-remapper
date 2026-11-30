@@ -30,7 +30,6 @@ message Config {
     optional uint32 gpio_debounce_time_ms = 8;
     optional uint32 interval_override = 9;      // 0 = don't override
     optional uint32 our_descriptor_number = 10;  // index into DeviceInfo.our_descriptors
-    optional uint32 macro_entry_duration = 11;  // in ms, minus one (0 = 1 ms)
     optional bool ignore_auth_dev_inputs = 12;
     optional uint32 gpio_output_mode = 13;
     optional bool normalize_gamepad_inputs = 14;
@@ -83,6 +82,9 @@ message Mapping {
 message Macro {
     uint32 index = 1;  // which macro slot; empty macros are omitted
     repeated MacroEntry entries = 2;
+    uint32 entry_duration = 3;  // in ms, minus one (0 = 1 ms)
+    // Runs again and again while what triggers it is held, rather than once per press.
+    bool repeating = 4;
 }
 
 // Usages pressed together in one step of a macro.

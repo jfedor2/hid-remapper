@@ -49,7 +49,7 @@ static const uint8_t MAX_OP = (uint8_t) Op::OR;
 // replaces the current config. Starts out with the defaults.
 struct staged_config_t {
     std::vector<mapping_config_t> mappings;
-    std::vector<std::vector<std::vector<macro_usage_t>>> macros;
+    std::vector<macro_t> macros;
     std::vector<std::vector<expr_elem_t>> expressions;
     std::vector<tlc_quirk_t> quirks;
 
@@ -59,7 +59,6 @@ struct staged_config_t {
     uint64_t gpio_debounce_time = 5000;
     uint8_t interval_override = 0;
     uint8_t our_descriptor_number = 0;
-    uint8_t macro_entry_duration = 0;
     bool ignore_auth_dev_inputs = false;
     uint8_t gpio_output_mode = 0;
     bool normalize_gamepad_inputs = true;
@@ -142,20 +141,22 @@ static bool decode_macro_entry(pb_istream_t* stream, const pb_field_t* field, vo
 
 static bool decode_macro(pb_istream_t* stream, const pb_field_t* field, void** arg) {
     auto* staged = (staged_config_t*) *arg;
-    std::vector<std::vector<macro_usage_t>> entries;
+    macro_t macro;
     hid_remapper_Macro m = hid_remapper_Macro_init_zero;
     m.entries.funcs.decode = decode_macro_entry;
-    m.entries.arg = &entries;
+    m.entries.arg = &macro.entries;
     if (!pb_decode(stream, hid_remapper_Macro_fields, &m)) {
         return false;
     }
-    if (m.index >= MAX_MACROS) {
+    if ((m.index >= MAX_MACROS) || (m.entry_duration > 0xFFFF)) {
         return false;
     }
+    macro.entry_duration = m.entry_duration;
+    macro.repeating = m.repeating;
     if (m.index >= staged->macros.size()) {
         staged->macros.resize(m.index + 1);
     }
-    staged->macros[m.index] = std::move(entries);
+    staged->macros[m.index] = std::move(macro);
     return true;
 }
 
@@ -304,12 +305,6 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
         // than rejecting the whole config.
         staged.our_descriptor_number = (c.our_descriptor_number < NOUR_DESCRIPTORS) ? c.our_descriptor_number : 0;
     }
-    if (c.has_macro_entry_duration) {
-        if (c.macro_entry_duration > 0xFF) {
-            return ApplyConfigResult::INVALID;
-        }
-        staged.macro_entry_duration = c.macro_entry_duration;
-    }
     if (c.has_ignore_auth_dev_inputs) {
         staged.ignore_auth_dev_inputs = c.ignore_auth_dev_inputs;
     }
@@ -386,7 +381,6 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     }
     // Like the legacy config, a descriptor change takes effect after a reboot.
     our_descriptor_number = staged.our_descriptor_number;
-    macro_entry_duration = staged.macro_entry_duration;
     ignore_auth_dev_inputs = staged.ignore_auth_dev_inputs;
     gpio_output_mode = staged.gpio_output_mode;
     normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
@@ -488,7 +482,9 @@ static bool encode_macros(pb_ostream_t* stream, const pb_field_t* field, void* c
         hid_remapper_Macro m = hid_remapper_Macro_init_zero;
         m.index = i;
         m.entries.funcs.encode = encode_macro_entries;
-        m.entries.arg = (void*) &macros[i];
+        m.entries.arg = (void*) &macros[i].entries;
+        m.entry_duration = macros[i].entry_duration;
+        m.repeating = macros[i].repeating;
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Macro_fields, &m)) {
             return false;
@@ -645,8 +641,6 @@ static void fill_config_message(hid_remapper_Config* c) {
     c->interval_override = interval_override;
     c->has_our_descriptor_number = true;
     c->our_descriptor_number = our_descriptor_number;
-    c->has_macro_entry_duration = true;
-    c->macro_entry_duration = macro_entry_duration;
     c->has_ignore_auth_dev_inputs = true;
     c->ignore_auth_dev_inputs = ignore_auth_dev_inputs;
     c->has_gpio_output_mode = true;

@@ -35,7 +35,6 @@ extern uint32_t tap_hold_threshold;
 extern uint64_t gpio_debounce_time;
 extern uint8_t our_descriptor_number;
 extern bool ignore_auth_dev_inputs;
-extern uint8_t macro_entry_duration;
 extern uint8_t gpio_output_mode;
 extern bool normalize_gamepad_inputs;
 
@@ -52,7 +51,7 @@ extern uint8_t resolution_multiplier;
 #define MAX_EXPRESSIONS 128
 #define MAX_REGISTERS 256
 
-extern std::vector<std::vector<std::vector<macro_usage_t>>> macros;
+extern std::vector<macro_t> macros;
 extern std::vector<std::vector<expr_elem_t>> expressions;
 
 extern bool monitor_enabled;
