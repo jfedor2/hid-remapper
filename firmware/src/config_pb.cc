@@ -50,7 +50,7 @@ struct staged_config_t {
     std::vector<mapping_config_t> mappings;
     std::vector<std::vector<macro_usage_t>> macros[NMACROS];
     std::vector<expr_elem_t> expressions[NEXPRESSIONS];
-    std::vector<quirk_t> quirks;
+    std::vector<tlc_quirk_t> quirks;
 
     uint8_t unmapped_passthrough_layer_mask = 0b11111111;
     uint32_t partial_scroll_timeout = 1000000;
@@ -217,7 +217,7 @@ static bool decode_quirk(pb_istream_t* stream, const pb_field_t* field, void** a
         (q.report_id > 0xFF) || (q.bitpos > 0xFFFF) || (q.size > QUIRK_SIZE_MASK)) {
         return false;
     }
-    staged->quirks.push_back((quirk_t){
+    tlc_quirk_t quirk = { (quirk_t){
         .vendor_id = (uint16_t) q.vendor_id,
         .product_id = (uint16_t) q.product_id,
         .interface = (uint8_t) q.interface,
@@ -227,7 +227,9 @@ static bool decode_quirk(pb_istream_t* stream, const pb_field_t* field, void** a
         .size_flags = (uint8_t) (q.size |
                                  (q.relative ? QUIRK_FLAG_RELATIVE_MASK : 0) |
                                  (q.is_signed ? QUIRK_FLAG_SIGNED_MASK : 0)),
-    });
+    } };
+    quirk.tlc = q.has_collection ? intern_tlc(q.collection) : (uint8_t) 0;
+    staged->quirks.push_back(quirk);
     return true;
 }
 
@@ -592,6 +594,10 @@ static bool encode_quirks(pb_ostream_t* stream, const pb_field_t* field, void* c
         q.size = quirk.size_flags & QUIRK_SIZE_MASK;
         q.relative = (quirk.size_flags & QUIRK_FLAG_RELATIVE_MASK) != 0;
         q.is_signed = (quirk.size_flags & QUIRK_FLAG_SIGNED_MASK) != 0;
+        if (quirk.tlc != 0) {
+            q.has_collection = true;
+            q.collection = tlc_usage(quirk.tlc);
+        }
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Quirk_fields, &q)) {
             return false;

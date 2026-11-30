@@ -115,6 +115,9 @@ message Quirk {
     uint32 size = 7;
     bool relative = 8;
     bool is_signed = 9;
+    // Top-level collection (page << 16 | id) the usage is put in. Absent = none:
+    // it's then only found by mappings etc. that take any collection.
+    optional fixed32 collection = 10;
 }
 
 // Read-only. The tools use it to adapt instead of hardcoding constants.

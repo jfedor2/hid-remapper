@@ -62,7 +62,7 @@ extern uint8_t gpio_out_state[4];
 #endif
 extern uint16_t digipot_state[NDIGIPOTS];
 
-extern std::vector<quirk_t> quirks;
+extern std::vector<tlc_quirk_t> quirks;
 
 // The user-defined descriptor (our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER).
 extern std::vector<uint8_t> custom_descriptor;

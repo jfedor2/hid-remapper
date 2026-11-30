@@ -397,6 +397,11 @@ struct __attribute__((packed)) quirk_t {
     uint8_t size_flags;
 };
 
+// quirk_t is the legacy layout, this is what we keep.
+struct __attribute__((packed)) tlc_quirk_t : quirk_t {
+    uint8_t tlc = 0;  // intern_tlc(); 0 = none
+};
+
 struct __attribute__((packed)) persist_config_v12_t {
     uint8_t version;
     uint8_t flags;

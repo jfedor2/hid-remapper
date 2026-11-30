@@ -1965,7 +1965,7 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
     // apply user-defined quirks
     my_mutex_enter(MutexId::QUIRKS);
     for (uint16_t i = 0; i < quirks.size(); i++) {
-        quirk_t* quirk = &quirks[i];
+        tlc_quirk_t* quirk = &quirks[i];
         if (((quirk->vendor_id == vendor_id) && (quirk->product_id == product_id) && (quirk->interface == itf_num)) ||
             ((quirk->vendor_id == 0) && (quirk->product_id == 0))) {
             uint8_t quirk_size = quirk->size_flags & QUIRK_SIZE_MASK;
@@ -1975,10 +1975,16 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
                     .size = quirk_size,
                     .bitpos = quirk->bitpos,
                     .is_relative = (quirk->size_flags & QUIRK_FLAG_RELATIVE_MASK) != 0,
+                    .tlc = quirk->tlc,
                     .logical_minimum = ((quirk->size_flags & QUIRK_FLAG_SIGNED_MASK) != 0) ? -1 : 0,
                 };
             } else {
-                usage_map[quirk->report_id].erase(quirk->usage);
+                // Without a collection it's removed whichever one it's in.
+                auto& report_usages = usage_map[quirk->report_id];
+                auto search = report_usages.find(quirk->usage);
+                if ((search != report_usages.end()) && ((quirk->tlc == 0) || (quirk->tlc == search->second.tlc))) {
+                    report_usages.erase(search);
+                }
             }
         }
     }

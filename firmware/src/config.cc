@@ -538,7 +538,7 @@ void load_config_v12(const uint8_t* persisted_config) {
     my_mutex_enter(MutexId::QUIRKS);
     quirk_t* quirk_config_ptr = (quirk_t*) expr_config_ptr;
     for (int i = 0; i < config->quirk_count; i++) {
-        quirks.push_back(*quirk_config_ptr);
+        quirks.push_back(tlc_quirk_t{ *quirk_config_ptr });
         quirk_config_ptr++;
     }
     my_mutex_exit(MutexId::QUIRKS);
@@ -606,7 +606,7 @@ void load_config_v13(const uint8_t* persisted_config) {
     my_mutex_enter(MutexId::QUIRKS);
     quirk_t* quirk_config_ptr = (quirk_t*) expr_config_ptr;
     for (int i = 0; i < config->quirk_count; i++) {
-        quirks.push_back(*quirk_config_ptr);
+        quirks.push_back(tlc_quirk_t{ *quirk_config_ptr });
         quirk_config_ptr++;
     }
     my_mutex_exit(MutexId::QUIRKS);
@@ -741,7 +741,7 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
     my_mutex_enter(MutexId::QUIRKS);
     quirk_t* quirk_config_ptr = (quirk_t*) expr_config_ptr;
     for (int i = 0; i < config->quirk_count; i++) {
-        quirks.push_back(*quirk_config_ptr);
+        quirks.push_back(tlc_quirk_t{ *quirk_config_ptr });
         quirk_config_ptr++;
     }
     my_mutex_exit(MutexId::QUIRKS);

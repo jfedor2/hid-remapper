@@ -467,7 +467,7 @@ function config_from_pb(c, pb) {
             'product_id': hex(q.product_id, 4),
             'interface': q.interface,
             'report_id': q.report_id,
-            'usage': hex(q.usage, 8),
+            'usage': join_usage(optional_field(q, 'collection', 0), q.usage),
             'bitpos': q.bitpos,
             'size': q.size,
             'relative': q.relative,
@@ -534,17 +534,24 @@ function config_to_pb(cfg) {
                 return expression;
             })
             .filter((expression) => expression['ops'].length > 0),
-        'quirks': cfg['quirks'].map((q) => ({
-            'vendor_id': parseInt(q['vendor_id'], 16),
-            'product_id': parseInt(q['product_id'], 16),
-            'interface': q['interface'],
-            'report_id': q['report_id'],
-            'usage': parseInt(q['usage'], 16) >>> 0,
-            'bitpos': q['bitpos'],
-            'size': q['size'],
-            'relative': q['relative'],
-            'is_signed': q['signed'],
-        })),
+        'quirks': cfg['quirks'].map((q) => {
+            const usage = split_usage(q['usage']);
+            const quirk = {
+                'vendor_id': parseInt(q['vendor_id'], 16),
+                'product_id': parseInt(q['product_id'], 16),
+                'interface': q['interface'],
+                'report_id': q['report_id'],
+                'usage': usage.usage,
+                'bitpos': q['bitpos'],
+                'size': q['size'],
+                'relative': q['relative'],
+                'is_signed': q['signed'],
+            };
+            if (usage.tlc != 0) {
+                quirk['collection'] = usage.tlc;
+            }
+            return quirk;
+        }),
         'unmapped_passthrough_layer_mask': layer_list_to_mask(cfg['unmapped_passthrough_layers']),
         'partial_scroll_timeout_us': cfg['partial_scroll_timeout'],
         'tap_hold_threshold_us': cfg['tap_hold_threshold'],
@@ -1900,8 +1907,10 @@ function add_quirk(quirk) {
     report_id_input.value = quirk['report_id'];
     report_id_input.addEventListener("change", quirk_number_change('report_id', quirk, report_id_input));
     const usage_input = clone.querySelector('.usage_input');
-    usage_input.value = quirk['usage'].replace(/^0[xX]/, '');
-    usage_input.addEventListener("change", quirk_hex_change('usage', quirk, usage_input));
+    // An empty one shows the user the whole syntax.
+    const usage = split_usage(quirk['usage']);
+    usage_input.value = ((usage.tlc == 0) && (usage.usage == 0)) ? '0:0:0:0' : usage_text(quirk['usage']);
+    usage_input.addEventListener("change", quirk_usage_change(quirk, usage_input));
     const size_input = clone.querySelector('.size_input');
     size_input.value = quirk['size'];
     size_input.addEventListener("change", quirk_number_change('size', quirk, size_input));
@@ -1930,6 +1939,16 @@ function quirk_hex_change(field_name, quirk, element) {
             element.classList.add('is-invalid');
             quirk[field_name] = '0x0000';
         }
+    };
+}
+
+function quirk_usage_change(quirk, element) {
+    return function () {
+        const text = element.value.trim();
+        const valid = is_usage(text);
+        element.classList.toggle('is-invalid', !valid);
+        const split = split_usage(valid ? text : '0:0');
+        quirk['usage'] = join_usage(split.tlc, split.usage);
     };
 }
 
