@@ -49,8 +49,8 @@ static const uint8_t MAX_OP = (uint8_t) Op::COMMENT;
 // replaces the current config. Starts out with the defaults.
 struct staged_config_t {
     std::vector<mapping_config_t> mappings;
-    std::vector<std::vector<macro_usage_t>> macros[NMACROS];
-    std::vector<expr_elem_t> expressions[NEXPRESSIONS];
+    std::vector<std::vector<std::vector<macro_usage_t>>> macros;
+    std::vector<std::vector<expr_elem_t>> expressions;
     std::vector<tlc_quirk_t> quirks;
 
     uint8_t unmapped_passthrough_layer_mask = 0b11111111;
@@ -149,8 +149,11 @@ static bool decode_macro(pb_istream_t* stream, const pb_field_t* field, void** a
     if (!pb_decode(stream, hid_remapper_Macro_fields, &m)) {
         return false;
     }
-    if (m.index >= NMACROS) {
+    if (m.index >= MAX_MACROS) {
         return false;
+    }
+    if (m.index >= staged->macros.size()) {
+        staged->macros.resize(m.index + 1);
     }
     staged->macros[m.index] = std::move(entries);
     return true;
@@ -171,7 +174,7 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
     if (!pb_decode(stream, hid_remapper_Expression_fields, &e)) {
         return false;
     }
-    if (e.index >= NEXPRESSIONS) {
+    if (e.index >= MAX_EXPRESSIONS) {
         return false;
     }
 
@@ -207,6 +210,9 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
         return false;
     }
 
+    if (e.index >= staged->expressions.size()) {
+        staged->expressions.resize(e.index + 1);
+    }
     staged->expressions[e.index] = std::move(elems);
     return true;
 }
@@ -356,15 +362,13 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     config_mappings.swap(staged.mappings);
 
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
-        macros[i].swap(staged.macros[i]);
-    }
+    macros.swap(staged.macros);
+    macros.shrink_to_fit();
     my_mutex_exit(MutexId::MACROS);
 
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
-        expressions[i].swap(staged.expressions[i]);
-    }
+    expressions.swap(staged.expressions);
+    expressions.shrink_to_fit();
     my_mutex_exit(MutexId::EXPRESSIONS);
 
     my_mutex_enter(MutexId::QUIRKS);
@@ -477,7 +481,7 @@ static bool encode_macro_entries(pb_ostream_t* stream, const pb_field_t* field, 
 }
 
 static bool encode_macros(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    for (uint32_t i = 0; i < NMACROS; i++) {
+    for (uint32_t i = 0; i < macros.size(); i++) {
         if (macros[i].empty()) {
             continue;
         }
@@ -566,7 +570,7 @@ static bool encode_expr_operand_collections(pb_ostream_t* stream, const pb_field
 }
 
 static bool encode_expressions(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    for (uint32_t i = 0; i < NEXPRESSIONS; i++) {
+    for (uint32_t i = 0; i < expressions.size(); i++) {
         if (expressions[i].empty()) {
             continue;
         }

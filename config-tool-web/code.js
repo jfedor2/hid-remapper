@@ -31,11 +31,21 @@ const CUSTOM_DESCRIPTOR_MAX_SIZE = 1024;
 const STATUS_DECODE_ERROR = 6;
 
 const NLAYERS = 8;
-const NMACROS = 32;
-const NEXPRESSIONS = 8;
+// How many we show at least. There can be more.
+const MIN_MACROS = 32;
+const MIN_EXPRESSIONS = 8;
+const MIN_REGISTERS = 32;
+// The device tells us its limits (custom builds can have higher ones), these are
+// for when there's no device, and the highest there's room for in usages.
+const DEFAULT_MAX_MACROS = 128;
+const DEFAULT_MAX_EXPRESSIONS = 128;
+const DEFAULT_MAX_REGISTERS = 256;
+const MAX_NUMBERED = 0xFFFF;
+const MACRO_USAGE_PAGE = 0xFFF20000;
 
 const LAYERS_USAGE_PAGE = 0xFFF10000;
 const EXPR_USAGE_PAGE = 0xFFF30000;
+const REGISTER_USAGE_PAGE = 0xFFF50000;
 const MIDI_USAGE_PAGE = 0xFFF70000;
 const BUTTON_USAGE_PAGE = 0x00090000;
 
@@ -172,6 +182,8 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("load_from_device").addEventListener("click", load_from_device);
     document.getElementById("save_to_device").addEventListener("click", save_to_device);
     document.getElementById("add_mapping").addEventListener("click", add_mapping_onclick);
+    document.getElementById("add_macro").addEventListener("click", add_macro_onclick);
+    document.getElementById("add_expression").addEventListener("click", add_expression_onclick);
     document.getElementById("download_json").addEventListener("click", download_json);
     document.getElementById("upload_json").addEventListener("click", upload_json);
     document.getElementById("flash_firmware").addEventListener("click", flash_firmware);
@@ -218,8 +230,6 @@ document.addEventListener("DOMContentLoaded", function () {
     setup_examples();
     source_modal = new bootstrap.Modal(document.getElementById('source_usage_modal'), {});
     target_modal = new bootstrap.Modal(document.getElementById('target_usage_modal'), {});
-    setup_macros();
-    setup_expressions();
     set_ui_state();
 });
 
@@ -317,6 +327,13 @@ async function save_to_device() {
     try {
         const pb = await pb_types_promise;
         const message = pb.Config.create(config_to_pb(config));
+        for (const [list, what, max] of [
+            [message.macros, 'macros', max_macros()],
+            [message.expressions, 'expressions', max_expressions()]]) {
+            if (list.some((item) => item.index >= max)) {
+                throw new Error('The device can have up to ' + max + ' ' + what + '.');
+            }
+        }
         await write_blob(BLOB_CONFIG, pb.Config.encode(message).finish(), true);
 
         document.getElementById('save_to_device_checkmark').classList.remove('d-none');
@@ -414,19 +431,21 @@ function config_from_pb(c, pb) {
     const push_usage = pb.ExprOp.values.PUSH_USAGE;
     const comment_op = pb.ExprOp.values.COMMENT;
 
-    let macros = Array.from({ length: NMACROS }, () => []);
+    let macros = [];
     for (const macro of c.macros) {
-        if (macro.index < NMACROS) {
+        if (macro.index < MAX_NUMBERED) {
+            pad(macros, macro.index + 1, () => []);
             macros[macro.index] = macro.entries.map((entry) =>
                 entry.usages.map((usage, i) => join_usage(entry.collections?.[i] ?? 0, usage)));
         }
     }
 
-    let expressions = Array(NEXPRESSIONS).fill('');
+    let expressions = [];
     for (const expression of c.expressions) {
-        if (expression.index >= NEXPRESSIONS) {
+        if (expression.index >= MAX_NUMBERED) {
             continue;
         }
+        pad(expressions, expression.index + 1, () => '');
         let operand = 0;
         let usage_operand = 0;
         let comment = 0;
@@ -517,7 +536,7 @@ function config_to_pb(cfg) {
             }
             return mapping;
         }),
-        'macros': cfg['macros'].slice(0, NMACROS)
+        'macros': cfg['macros']
             .map((macro, i) => ({
                 'index': i,
                 'entries': macro.map((entry) => {
@@ -530,7 +549,7 @@ function config_to_pb(cfg) {
                 }),
             }))
             .filter((macro) => macro['entries'].length > 0),
-        'expressions': cfg['expressions'].slice(0, NEXPRESSIONS)
+        'expressions': cfg['expressions']
             .map((expr, i) => {
                 const elems = expr_to_elems(expr);
                 const expression = {
@@ -609,6 +628,7 @@ async function get_usages_from_device() {
     extra_usages['target'] = expand_usage_ranges(device_info.our_usages);
     extra_usages['source'] = expand_usage_ranges(device_info.their_usages);
     show_connected_devices();
+    update_add_buttons();
 }
 
 function set_config_ui_state() {
@@ -691,12 +711,10 @@ function set_mappings_ui_state() {
 }
 
 function set_macros_ui_state() {
+    set_macro_count(config['macros'].length);
+
     let macro_i = 0;
     for (const macro of config['macros']) {
-        if (macro_i >= NMACROS) {
-            break;
-        }
-
         const macro_element = document.getElementById('macro_' + macro_i);
         const macro_entries = macro_element.querySelector('.macro_entries');
         clear_children(macro_entries);
@@ -720,7 +738,7 @@ function set_macros_ui_state() {
 }
 
 function set_macro_previews() {
-    for (let i = 0; i < NMACROS; i++) {
+    for (let i = 0; i < config['macros'].length; i++) {
         const macro_element = document.getElementById('macro_' + i);
         const preview = Array.from(macro_element.querySelectorAll('.macro_entry'),
             (entry_element) => Array.from(entry_element.querySelectorAll('.macro_item_usage .button_label'),
@@ -747,12 +765,10 @@ function set_expressions_ui_state() {
         return op;
     }
 
+    set_expression_count(config['expressions'].length);
+
     let expr_i = 0;
     for (const expr of config['expressions']) {
-        if (expr_i >= NEXPRESSIONS) {
-            break;
-        }
-
         const expression_input = document.getElementById('expression_' + expr_i).querySelector('.expression_input');
         const expression_text = [...expr.matchAll(expr_re).map(x => x[1] + x[2].split(/\s+/).map(json_to_ui).join(' ').replace(/( )?\n /g, '\n'))].join('');
         expression_input.value = expression_text;
@@ -786,9 +802,6 @@ function set_ui_state() {
         config['expressions'] = ['', '', '', '', '', '', '', ''];
     }
     if (config['version'] < 7) {
-        while (config['macros'].length < NMACROS) {
-            config['macros'].push([]);
-        }
         config['gpio_debounce_time_ms'] = DEFAULT_GPIO_DEBOUNCE_TIME;
     }
     if (config['version'] < 9) {
@@ -843,6 +856,9 @@ function set_ui_state() {
     if (config['version'] < CONFIG_VERSION) {
         config['version'] = CONFIG_VERSION;
     }
+
+    pad(config['macros'], MIN_MACROS, () => []);
+    pad(config['expressions'], MIN_EXPRESSIONS, () => '');
 
     set_config_ui_state();
     set_mappings_ui_state();
@@ -1265,6 +1281,7 @@ function show_usage_modal(mapping_, source_or_target, element_) {
         const modal_element = document.getElementById(
             (source_or_target == 'source' ? 'source' : 'target') + '_usage_modal');
         const modal_ = source_or_target == 'source' ? source_modal : target_modal;
+        update_numbered_usages(modal_element);
         modal_element.querySelectorAll('.usage_button').forEach((button) => {
             let clone = button.cloneNode(true);
             button.parentNode.replaceChild(clone, button); // to clear existing event listeners
@@ -1321,6 +1338,51 @@ function show_usage_modal(mapping_, source_or_target, element_) {
         }
         modal_.show();
     };
+}
+
+// The usage lists have the first few macros, expressions and registers. Adds buttons
+// for the rest of those in the config.
+function update_numbered_usages(modal_element) {
+    modal_element.querySelectorAll('.numbered_usage').forEach((button) => button.remove());
+    const registers = Math.min(max_registers(), Math.max(MIN_REGISTERS, highest_register()));
+    for (const [page, min, count] of [
+        [MACRO_USAGE_PAGE, MIN_MACROS, config['macros'].length],
+        [EXPR_USAGE_PAGE, MIN_EXPRESSIONS, config['expressions'].length],
+        [REGISTER_USAGE_PAGE, MIN_REGISTERS, registers]]) {
+        const usage = (n) => join_usage(0xFFF00001, (page | n) >>> 0);
+        let last_button = modal_element.querySelector('.usage_button[data-hid-usage="' + usage(min) + '"]');
+        if (last_button == null) {
+            continue;  // not something that can be picked here
+        }
+        for (let n = min + 1; n <= count; n++) {
+            const button = document.getElementById('usage_button_template').content.cloneNode(true).firstElementChild;
+            button.classList.add('numbered_usage');
+            button.innerText = readable_usage_name(usage(n));
+            button.title = usage_text(usage(n));
+            button.setAttribute('data-hid-usage', usage(n));
+            last_button.after(button);
+            last_button = button;
+        }
+    }
+}
+
+// The highest register number in mappings and right before store/recall in expressions.
+function highest_register() {
+    let highest = 0;
+    for (const mapping of config['mappings']) {
+        for (const usage of [mapping['source_usage'], mapping['target_usage']]) {
+            const usage_int = split_usage(usage).usage;
+            if (((usage_int & 0xFFFF0000) >>> 0) == REGISTER_USAGE_PAGE) {
+                highest = Math.max(highest, usage_int & 0xFFFF);
+            }
+        }
+    }
+    for (const expr of config['expressions']) {
+        for (const [, number] of expr.matchAll(/(\d+)\s+(?=store\b|recall\b)/gi)) {
+            highest = Math.max(highest, Math.trunc(parseInt(number, 10) / 1000));
+        }
+    }
+    return highest;
 }
 
 function add_empty_mapping(source_usage = '0x00000000') {
@@ -1423,10 +1485,56 @@ function setup_usage_modal(source_or_target) {
     });
 }
 
-function setup_macros() {
+// Makes sure there are at least this many items in the list.
+function pad(list, length, make_item) {
+    while (list.length < length) {
+        list.push(make_item());
+    }
+}
+
+function max_macros() {
+    return device_info?.max_macros || DEFAULT_MAX_MACROS;
+}
+
+function max_expressions() {
+    return device_info?.max_expressions || DEFAULT_MAX_EXPRESSIONS;
+}
+
+function max_registers() {
+    return device_info?.max_registers || DEFAULT_MAX_REGISTERS;
+}
+
+function update_add_buttons() {
+    document.getElementById('add_macro').disabled = (config['macros'].length >= max_macros());
+    document.getElementById('add_expression').disabled = (config['expressions'].length >= max_expressions());
+}
+
+function add_macro_onclick() {
+    if (config['macros'].length < max_macros()) {
+        config['macros'].push([]);
+        set_macro_count(config['macros'].length);
+    }
+}
+
+function add_expression_onclick() {
+    if (config['expressions'].length < max_expressions()) {
+        config['expressions'].push('');
+        set_expression_count(config['expressions'].length);
+    }
+}
+
+function remove_extra_children(element, count) {
+    while (element.children.length > count) {
+        element.lastElementChild.remove();
+    }
+}
+
+function set_macro_count(count) {
+    update_add_buttons();
     const macros_container = document.getElementById('macros_container');
     let template = document.getElementById('macro_template');
-    for (let i = 0; i < NMACROS; i++) {
+    remove_extra_children(macros_container, count);
+    for (let i = macros_container.children.length; i < count; i++) {
         let clone = template.content.cloneNode(true).firstElementChild;
         clone.id = 'macro_' + i;
         clone.querySelector('.accordion-button').setAttribute('data-bs-target', '#collapse_' + i);
@@ -1475,8 +1583,9 @@ function delete_macro_item(element) {
 }
 
 function set_macros_config_from_ui_state() {
+    const nmacros = config['macros'].length;
     config['macros'] = [];
-    for (let i = 0; i < NMACROS; i++) {
+    for (let i = 0; i < nmacros; i++) {
         let macro = [];
         const macro_element = document.querySelector('#macro_' + i);
         for (const entry_element of macro_element.querySelectorAll('.macro_entry')) {
@@ -1495,10 +1604,12 @@ function set_macros_config_from_ui_state() {
     set_macro_previews();
 }
 
-function setup_expressions() {
+function set_expression_count(count) {
+    update_add_buttons();
     const expr_container = document.getElementById('expressions_container');
     let template = document.getElementById('expression_template');
-    for (let i = 0; i < NEXPRESSIONS; i++) {
+    remove_extra_children(expr_container, count);
+    for (let i = expr_container.children.length; i < count; i++) {
         let clone = template.content.cloneNode(true).firstElementChild;
         clone.id = 'expression_' + i;
         clone.querySelector('.expression_label').innerText = 'Expression ' + (i + 1);
@@ -1686,6 +1797,10 @@ function base_usage_name(usage, input_labels) {
     if (((usage & 0xFFFF0000) >>> 0) == BUTTON_USAGE_PAGE) {
         return 'Button ' + (usage & 0xFFFF);
     }
+    const numbered = { [MACRO_USAGE_PAGE]: 'Macro', [EXPR_USAGE_PAGE]: 'Expression', [REGISTER_USAGE_PAGE]: 'Register' };
+    if (((usage & 0xFFFF0000) >>> 0) in numbered) {
+        return numbered[(usage & 0xFFFF0000) >>> 0] + ' ' + (usage & 0xFFFF);
+    }
     if (((usage & 0xFFFF0000) >>> 0) == MIDI_USAGE_PAGE) {
         const status = (usage >> 8) & 0xF0;
         const channel = (usage >> 8) & 0x0F;
@@ -1787,7 +1902,7 @@ function expr_to_elems(expr) {
 }
 
 function validate_ui_expressions() {
-    for (let i = 0; i < NEXPRESSIONS; i++) {
+    for (let i = 0; i < config['expressions'].length; i++) {
         expression_onchange(i)();
     }
 }

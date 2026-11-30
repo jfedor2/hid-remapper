@@ -43,13 +43,17 @@ extern std::vector<mapping_config_t> config_mappings;
 
 extern uint8_t resolution_multiplier;
 
-#define NMACROS_8 8
 #define NLAYERS 4
-#define NMACROS 32
-extern std::vector<std::vector<macro_usage_t>> macros[NMACROS];
 
-#define NEXPRESSIONS 8
-extern std::vector<expr_elem_t> expressions[NEXPRESSIONS];
+// There are as many macros, expressions and registers as the config uses. These just
+// keep a config from asking for ridiculous amounts of memory. They can be raised in custom
+// builds, the config tool asks the device what they are.
+#define MAX_MACROS 128
+#define MAX_EXPRESSIONS 128
+#define MAX_REGISTERS 256
+
+extern std::vector<std::vector<std::vector<macro_usage_t>>> macros;
+extern std::vector<std::vector<expr_elem_t>> expressions;
 
 extern bool monitor_enabled;
 

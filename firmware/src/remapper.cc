@@ -141,7 +141,9 @@ uint32_t reports_received;
 uint32_t reports_sent;
 uint32_t processing_time;
 
-bool expression_valid[NEXPRESSIONS] = { false };
+// Empty from when a config is loaded until set_mapping_from_config(), so that the
+// new config's expressions aren't evaluated before they're checked.
+std::vector<bool> expression_valid;
 
 std::unordered_map<uint64_t, int32_t> monitor_input_state;  // tlc << 32 | usage -> last value reported
 uint8_t monitor_bytes_queued = 0;
@@ -153,8 +155,12 @@ uint16_t monitor_rotation = 0;
 monitor_report_t monitor_report[2] = { { .report_id = REPORT_ID_MONITOR }, { .report_id = REPORT_ID_MONITOR } };
 uint8_t monitor_report_idx = 0;
 
-#define NREGISTERS 32
-int32_t registers[NREGISTERS] = { 0 };
+// When expressions compute a register's number from things we only know when they're
+// evaluated, we have (at least) this many of them.
+#define DEFAULT_NREGISTERS 32
+static_assert(MAX_REGISTERS * 32 <= 65536);  // mappings to registers have a 16-bit bit position
+static_assert((MAX_MACROS <= 65535) && (MAX_EXPRESSIONS <= 65535));  // usage IDs
+std::vector<int32_t> registers;
 std::vector<register_ptrs_t> register_ptrs;
 uint16_t port_register = 0;  // port_path() the input state ops read from, set with PORT
 
@@ -232,8 +238,123 @@ bool needs_to_be_sent(const our_report_t& our_report) {
     return false;
 }
 
-bool is_expr_valid(uint8_t expr) {
+// What a value on the expression stack can be, as far as we can tell without
+// evaluating the expression.
+struct expr_range_t {
+    int32_t min = INT32_MIN;
+    int32_t max = INT32_MAX;
+};
+
+static expr_range_t make_range(int64_t min, int64_t max) {
+    if ((min < INT32_MIN) || (max > INT32_MAX)) {
+        return expr_range_t();  // it can overflow
+    }
+    return (expr_range_t){ (int32_t) min, (int32_t) max };
+}
+
+static void need_register(const expr_range_t& number, uint16_t& nregisters) {
+    int32_t needed = (number.max == INT32_MAX) ? DEFAULT_NREGISTERS : (number.max / 1000);
+    nregisters = std::max<int32_t>(nregisters, std::min<int32_t>(needed, MAX_REGISTERS));
+}
+
+// Updates what we know about the values on the stack with an op's results and raises
+// nregisters to the highest register number it can use. on_stack is how many values
+// there are after the op; the values it took are still there past the end.
+static void track_ranges(const expr_elem_t& elem, expr_range_t* stack, int16_t on_stack, uint16_t& nregisters) {
+    expr_range_t* top = stack + std::max<int16_t>(on_stack - 1, 0);
+    switch (elem.op) {
+        case Op::PUSH:
+        case Op::PUSH_HEX:
+        case Op::PUSH_USAGE:
+            *top = make_range((int32_t) elem.val, (int32_t) elem.val);
+            break;
+        case Op::SCALING:
+            *top = make_range(1000, 1000);
+            break;
+        case Op::EQ:
+        case Op::GT:
+        case Op::LT:
+        case Op::NOT:
+        case Op::AUTO_REPEAT:
+        case Op::PLUGGED_IN:
+        case Op::INPUT_STATE_BINARY:
+        case Op::PREV_INPUT_STATE_BINARY:
+            *top = make_range(0, 1000);
+            break;
+        case Op::DUP:
+            *top = top[-1];
+            break;
+        case Op::SWAP:
+            std::swap(top[0], top[-1]);
+            break;
+        case Op::ADD:
+            *top = make_range((int64_t) top[0].min + top[1].min, (int64_t) top[0].max + top[1].max);
+            break;
+        case Op::SUB:
+            *top = make_range((int64_t) top[0].min - top[1].max, (int64_t) top[0].max - top[1].min);
+            break;
+        case Op::MUL: {
+            int64_t products[] = {
+                (int64_t) top[0].min * top[1].min / 1000,
+                (int64_t) top[0].min * top[1].max / 1000,
+                (int64_t) top[0].max * top[1].min / 1000,
+                (int64_t) top[0].max * top[1].max / 1000,
+            };
+            *top = make_range(*std::min_element(products, products + 4), *std::max_element(products, products + 4));
+            break;
+        }
+        case Op::MOD:
+            // Only for what's usual, a constant.
+            if ((top[1].min == top[1].max) && (top[1].min > 0)) {
+                *top = make_range((top[0].min < 0) ? -(top[1].max - 1) : 0, top[1].max - 1);
+            } else {
+                *top = expr_range_t();
+            }
+            break;
+        case Op::MIN:
+            *top = make_range(std::min(top[0].min, top[1].min), std::min(top[0].max, top[1].max));
+            break;
+        case Op::MAX:
+            *top = make_range(std::max(top[0].min, top[1].min), std::max(top[0].max, top[1].max));
+            break;
+        case Op::CLAMP:
+            *top = make_range(
+                std::min(std::max(top[0].min, top[1].min), top[2].min),
+                std::min(std::max(top[0].max, top[1].max), top[2].max));
+            break;
+        case Op::IFTE:
+            *top = make_range(std::min(top[1].min, top[2].min), std::max(top[1].max, top[2].max));
+            break;
+        case Op::RECALL:
+            need_register(*top, nregisters);
+            *top = expr_range_t();
+            break;
+        case Op::STORE:
+            need_register(stack[on_stack + 1], nregisters);
+            break;
+        case Op::DEBUG:
+        case Op::EOL:
+        case Op::MONITOR:
+        case Op::PRINT_IF:
+        case Op::PORT:
+            // No results.
+            break;
+        case Op::DEADZONE:
+        case Op::DEADZONE2:
+            top[0] = expr_range_t();
+            top[-1] = expr_range_t();
+            break;
+        default:
+            *top = expr_range_t();
+            break;
+    }
+}
+
+// Also raises nregisters to the highest register number the expression can use.
+bool is_expr_valid(uint16_t expr, uint16_t& nregisters) {
+    static expr_range_t stack[STACK_SIZE];
     int16_t on_stack = 0;
+    uint16_t expr_nregisters = 0;
     for (auto const& elem : expressions[expr]) {
         // should we have a data structure with each op's input/output instead?
         switch (elem.op) {
@@ -351,22 +472,28 @@ bool is_expr_valid(uint8_t expr) {
                 printf("unknown op in is_expr_valid()\n");
                 return false;
         }
+        track_ranges(elem, stack, on_stack, expr_nregisters);
     }
+    nregisters = std::max(nregisters, expr_nregisters);
     return true;
 }
 
-void validate_expressions() {
-    for (uint8_t i = 0; i < NEXPRESSIONS; i++) {
-        expression_valid[i] = is_expr_valid(i);
+// Returns the highest register number the (valid) expressions can use.
+uint16_t validate_expressions() {
+    uint16_t nregisters = 0;
+    std::vector<bool>(expressions.size()).swap(expression_valid);
+    for (uint16_t i = 0; i < expressions.size(); i++) {
+        expression_valid[i] = is_expr_valid(i, nregisters);
         if (!expression_valid[i]) {
             printf("Expression %d invalid.\n", i + 1);
         }
     }
+    return nregisters;
 }
 
 void invalidate_expr_input_cache() {
-    for (uint8_t i = 0; i < NEXPRESSIONS; i++) {
-        for (auto& elem : expressions[i]) {
+    for (auto& expr : expressions) {
+        for (auto& elem : expr) {
             elem.input = NULL;
         }
     }
@@ -686,7 +813,17 @@ void set_mapping_from_config() {
     std::unordered_map<uint64_t, uint8_t> mapped_on_layers;  // tlc << 32 | usage -> layer mask
     uint64_t mapping_tlcs = 0;  // bit mask of top-level collections that mappings' sources are in
 
-    validate_expressions();
+    uint16_t nregisters = validate_expressions();
+    for (auto const& mapping : config_mappings) {
+        if (is_ours(mapping.source_usage, mapping.source_tlc, REGISTER_USAGE_PAGE)) {
+            nregisters = std::max<uint16_t>(nregisters, mapping.source_usage & 0xFFFF);
+        }
+        if (is_ours(mapping.target_usage, mapping.target_tlc, REGISTER_USAGE_PAGE)) {
+            nregisters = std::max<uint16_t>(nregisters, mapping.target_usage & 0xFFFF);
+        }
+    }
+    registers.resize(std::min<uint16_t>(nregisters, MAX_REGISTERS));
+    registers.shrink_to_fit();
     invalidate_expr_input_cache();
 
     // Free the old buffers (clear() would keep them) so they don't add to the peak.
@@ -786,16 +923,17 @@ void set_mapping_from_config() {
                 tap_hold_usage_set.insert(((uint64_t) source_tlc << 48) | ((uint64_t) source_port << 32) | mapping.source_usage);
             }
 
-            if (is_ours(mapping.source_usage, source_tlc, REGISTER_USAGE_PAGE)) {
+            uint16_t number = mapping.source_usage & 0xFFFF;
+            if (is_ours(mapping.source_usage, source_tlc, REGISTER_USAGE_PAGE) && (number >= 1) && (number <= registers.size())) {
                 register_ptrs.push_back((register_ptrs_t){
-                    .register_ptr = &registers[(mapping.source_usage & 0xFFFF) - 1],
+                    .register_ptr = &registers[number - 1],
                     .state_ptr = get_state_ptr(mapping.source_usage, source_port, false, INPUT, source_tlc),
                 });
             }
         }
         // if a usage appears in an expression, consider it mapped
-        if (is_ours(mapping.source_usage, source_tlc, EXPR_USAGE_PAGE)) {
-            uint8_t expr = (mapping.source_usage & 0xFFFF) - 1;
+        uint16_t expr = (mapping.source_usage & 0xFFFF) - 1;
+        if (is_ours(mapping.source_usage, source_tlc, EXPR_USAGE_PAGE) && (expr < expressions.size())) {
             for (auto const& elem : expressions[expr]) {
                 if (op_pushes_usage(elem.op)) {
                     uint8_t elem_tlc = canonical_tlc(elem.val, elem.tlc);
@@ -814,8 +952,8 @@ void set_mapping_from_config() {
     }
 
     my_mutex_enter(MutexId::MACROS);
-    for (int macro = 0; macro < NMACROS; macro++) {
-        for (auto const& usages : macros[macro]) {
+    for (auto const& macro : macros) {
+        for (auto const& usages : macro) {
             for (auto const& item : usages) {
                 if (is_ours(item.usage, item.tlc, GPIO_USAGE_PAGE)) {
                     uint16_t pin = item.usage & 0xFFFF;
@@ -1005,12 +1143,15 @@ void set_mapping_from_config() {
                 .bitpos = (uint16_t) ((target & 0xFFFF) - 1) & 0x03,
             });
         } else if (is_ours(target, target_tlc, REGISTER_USAGE_PAGE)) {
-            rev_map.our_usages.push_back((out_usage_def_t){
-                .data = (uint8_t*) registers,
-                .len = sizeof(registers),
-                .size = 8 * sizeof(registers[0]),
-                .bitpos = (uint16_t) (((target & 0xFFFF) - 1) * 8 * sizeof(registers[0])),
-            });
+            uint16_t number = target & 0xFFFF;
+            if ((number >= 1) && (number <= registers.size())) {
+                rev_map.our_usages.push_back((out_usage_def_t){
+                    .data = (uint8_t*) registers.data(),
+                    .len = (uint16_t) (registers.size() * sizeof(registers[0])),
+                    .size = 8 * sizeof(registers[0]),
+                    .bitpos = (uint16_t) ((number - 1) * 8 * sizeof(registers[0])),
+                });
+            }
         } else {
             const usage_usage_def_t* array_usage = find_our_array_usage(target_tlc, target);
             if (array_usage != NULL) {
@@ -1134,14 +1275,11 @@ struct stack_value_t {
     }
 };
 
-int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
+int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
     static stack_value_t stack[STACK_SIZE];
     bool debug = false;
     int16_t ptr = -1;
-    if (expr >= NEXPRESSIONS) {
-        return 0;
-    }
-    if (!expression_valid[expr]) {
+    if ((expr >= expression_valid.size()) || !expression_valid[expr]) {
         return 0;
     }
     for (auto& elem : expressions[expr]) {
@@ -1271,7 +1409,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::STORE: {
                 int32_t reg_number = stack[ptr] / 1000 - 1;
-                if ((reg_number >= 0) && (reg_number < NREGISTERS)) {
+                if ((reg_number >= 0) && (reg_number < (int32_t) registers.size())) {
                     registers[reg_number] = stack[ptr - 1];
                 }
                 ptr -= 2;
@@ -1279,9 +1417,7 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
             }
             case Op::RECALL: {
                 int32_t reg_number = stack[ptr] / 1000 - 1;
-                if ((reg_number >= 0) && (reg_number < NREGISTERS)) {
-                    stack[ptr] = registers[reg_number];
-                }
+                stack[ptr] = ((reg_number >= 0) && (reg_number < (int32_t) registers.size())) ? registers[reg_number] : 0;
                 break;
             }
             case Op::SQRT:
@@ -1533,7 +1669,7 @@ void process_mapping(bool auto_repeat) {
     // evaluate all expressions
     // XXX should we do this before or after tap-hold/sticky/layer logic?
     port_register = 0;
-    for (uint8_t i = 0; i < NEXPRESSIONS; i++) {
+    for (uint16_t i = 0; i < expressions.size(); i++) {
         int32_t result = eval_expr(i, frame_counter, auto_repeat);
         int32_t* state_ptr = get_state_ptr(EXPR_USAGE_PAGE | (i + 1), 0);
         if (state_ptr != NULL) {
@@ -1548,7 +1684,7 @@ void process_mapping(bool auto_repeat) {
     // queue triggered macros
     for (auto const& rev_map : reverse_mapping_macros) {
         uint16_t macro = (rev_map.target & 0xFFFF) - 1;
-        if (macro >= NMACROS) {
+        if (macro >= macros.size()) {
             continue;
         }
         for (auto const& map_source : rev_map.sources) {
@@ -2701,7 +2837,8 @@ void print_stats() {
 }
 
 void reset_state() {
-    memset(registers, 0, sizeof(registers));
+    std::fill(registers.begin(), registers.end(), 0);
+    expression_valid.clear();
     accumulated.clear();
     layer_state_mask = 1;
     frame_counter = 0;

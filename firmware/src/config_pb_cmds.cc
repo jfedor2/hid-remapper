@@ -189,8 +189,9 @@ static bool encode_device_info(uint32_t* length) {
 
     info.max_config_size = config_slots().max_length();
     info.layer_count = NLAYERS;
-    info.macro_count = NMACROS;
-    info.expression_count = NEXPRESSIONS;
+    info.max_macros = MAX_MACROS;
+    info.max_expressions = MAX_EXPRESSIONS;
+    info.max_registers = MAX_REGISTERS;
 
     usage_list_arg_t our_arg = { .list = &our_usages_rle, .truncated = &truncated };
     usage_list_arg_t their_arg = { .list = &their_usages_rle, .truncated = &truncated };

@@ -36,9 +36,9 @@ std::vector<mapping_config_t> config_mappings;
 
 uint8_t resolution_multiplier = 0;
 
-std::vector<std::vector<macro_usage_t>> macros[NMACROS];
+std::vector<std::vector<std::vector<macro_usage_t>>> macros;
 
-std::vector<expr_elem_t> expressions[NEXPRESSIONS];
+std::vector<std::vector<expr_elem_t>> expressions;
 
 bool monitor_enabled = false;
 

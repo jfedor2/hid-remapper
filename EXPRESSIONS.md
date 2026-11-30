@@ -69,7 +69,7 @@ Looking for more inspiration? Try writing a set of expressions that will press o
 
 For certain behaviors it is necessary not only to be able to define a function that takes current input state and returns an output state, but also to consider previous states of some inputs. HID Remapper has a mechanism to store some value during expression evaluation and recall that value in another expression or in the same expression at a later time.
 
-There are 32 registers, starting at number 1. They are shared between all expressions. To store a value in register 1 we would use something like this (`store` consumes two values from the stack):
+Registers are numbered from 1. You can use as many as you need, up to 256. They are shared between all expressions. To store a value in register 1 we would use something like this (`store` consumes two values from the stack):
 ```
 128 1 store
 ```
@@ -82,6 +82,8 @@ Expressions don't have conditional execution, but with some clever arithmetic we
 1:30 input_state abs 3 gt 1 recall add 1 store
 ```
 Instead of saying "change the register if something is true", we're saying "unconditionally change the register, but increment it by a value that happens to be zero when a certain condition is not met".
+
+If the number of the register is not a constant but depends on some input, HID Remapper can't always tell how high it can get. In that case only registers 1 to 32 are guaranteed to be there. To use more of them this way, limit the number with `clamp` (or refer to the highest register somewhere else with a constant number). Storing a value in a register that isn't there does nothing and recalling one that isn't there gives zero.
 
 When writing expressions that use registers, it's important to know when and in what order expressions are evaluated.
 

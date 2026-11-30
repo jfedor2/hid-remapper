@@ -10,6 +10,10 @@
 #include "platform.h"
 #include "remapper.h"
 
+#define LEGACY_NMACROS_8 8
+#define LEGACY_NMACROS 32
+#define LEGACY_NEXPRESSIONS 8
+
 const uint8_t CONFIG_VERSION = 18;
 
 const uint8_t CONFIG_FLAG_UNMAPPED_PASSTHROUGH = 0x01;
@@ -92,8 +96,8 @@ static void add_legacy_tlcs() {
         mapping.target_tlc = legacy_target_tlc(mapping.target_usage);
     }
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
-        for (auto& entry : macros[i]) {
+    for (auto& macro : macros) {
+        for (auto& entry : macro) {
             for (auto& item : entry) {
                 item.tlc = legacy_target_tlc(item.usage);
             }
@@ -101,8 +105,8 @@ static void add_legacy_tlcs() {
     }
     my_mutex_exit(MutexId::MACROS);
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
-        for (auto& elem : expressions[i]) {
+    for (auto& expr : expressions) {
+        for (auto& elem : expr) {
             if (op_pushes_usage(elem.op)) {
                 elem.tlc = canonical_tlc(elem.val, 0);
             }
@@ -133,7 +137,7 @@ void load_config_v3_v4(const uint8_t* persisted_config) {
     if (config->version >= 4) {
         const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v4_t) + config->mapping_count * sizeof(mapping_config10_t));
         my_mutex_enter(MutexId::MACROS);
-        for (int i = 0; i < NMACROS_8; i++) {
+        for (int i = 0; i < LEGACY_NMACROS_8; i++) {
             macros[i].clear();
             uint8_t macro_len = *macros_config_ptr;
             macros_config_ptr++;
@@ -167,7 +171,7 @@ void load_config_v5(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v5_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS_8; i++) {
+    for (int i = 0; i < LEGACY_NMACROS_8; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -200,7 +204,7 @@ void load_config_v6(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v6_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS_8; i++) {
+    for (int i = 0; i < LEGACY_NMACROS_8; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -220,7 +224,7 @@ void load_config_v6(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint8_t expr_len = *expr_config_ptr;
         expr_config_ptr++;
@@ -256,7 +260,7 @@ void load_config_v7_v8(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v7_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -276,7 +280,7 @@ void load_config_v7_v8(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint8_t expr_len = *expr_config_ptr;
         expr_config_ptr++;
@@ -315,7 +319,7 @@ void load_config_v9(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v9_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -335,7 +339,7 @@ void load_config_v9(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint8_t expr_len = *expr_config_ptr;
         expr_config_ptr++;
@@ -376,7 +380,7 @@ void load_config_v10(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v10_t) + config->mapping_count * sizeof(mapping_config10_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -396,7 +400,7 @@ void load_config_v10(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint8_t expr_len = *expr_config_ptr;
         expr_config_ptr++;
@@ -437,7 +441,7 @@ void load_config_v11(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v11_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -457,7 +461,7 @@ void load_config_v11(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint8_t expr_len = *expr_config_ptr;
         expr_config_ptr++;
@@ -497,7 +501,7 @@ void load_config_v12(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v12_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -517,7 +521,7 @@ void load_config_v12(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint8_t expr_len = *expr_config_ptr;
         expr_config_ptr++;
@@ -565,7 +569,7 @@ void load_config_v13(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v13_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -585,7 +589,7 @@ void load_config_v13(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint16_t expr_len = ((uint16_val_t*) expr_config_ptr)->val;
         expr_config_ptr += 2;
@@ -610,6 +614,29 @@ void load_config_v13(const uint8_t* persisted_config) {
         quirk_config_ptr++;
     }
     my_mutex_exit(MutexId::QUIRKS);
+}
+
+// Older configs always have this many of them.
+static void allocate_legacy() {
+    my_mutex_enter(MutexId::MACROS);
+    if (macros.size() < LEGACY_NMACROS) {
+        macros.resize(LEGACY_NMACROS);
+    }
+    my_mutex_exit(MutexId::MACROS);
+    my_mutex_enter(MutexId::EXPRESSIONS);
+    if (expressions.size() < LEGACY_NEXPRESSIONS) {
+        expressions.resize(LEGACY_NEXPRESSIONS);
+    }
+    my_mutex_exit(MutexId::EXPRESSIONS);
+}
+
+// Drops the empty ones at the end.
+template <typename T>
+static void drop_empty(std::vector<T>& list) {
+    while (!list.empty() && list.back().empty()) {
+        list.pop_back();
+    }
+    list.shrink_to_fit();
 }
 
 static bool load_legacy_config(const uint8_t* persisted_config) {
@@ -700,7 +727,7 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
 
     const uint8_t* macros_config_ptr = (persisted_config + sizeof(persist_config_v18_t) + config->mapping_count * sizeof(mapping_config11_t));
     my_mutex_enter(MutexId::MACROS);
-    for (int i = 0; i < NMACROS; i++) {
+    for (int i = 0; i < LEGACY_NMACROS; i++) {
         macros[i].clear();
         uint8_t macro_len = *macros_config_ptr;
         macros_config_ptr++;
@@ -720,7 +747,7 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
 
     const uint8_t* expr_config_ptr = macros_config_ptr;
     my_mutex_enter(MutexId::EXPRESSIONS);
-    for (int i = 0; i < NEXPRESSIONS; i++) {
+    for (int i = 0; i < LEGACY_NEXPRESSIONS; i++) {
         expressions[i].clear();
         uint16_t expr_len = ((uint16_val_t*) expr_config_ptr)->val;
         expr_config_ptr += 2;
@@ -750,7 +777,15 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
 }
 
 bool load_config(const uint8_t* persisted_config) {
-    if (!load_legacy_config(persisted_config)) {
+    allocate_legacy();
+    bool loaded = load_legacy_config(persisted_config);
+    my_mutex_enter(MutexId::MACROS);
+    drop_empty(macros);
+    my_mutex_exit(MutexId::MACROS);
+    my_mutex_enter(MutexId::EXPRESSIONS);
+    drop_empty(expressions);
+    my_mutex_exit(MutexId::EXPRESSIONS);
+    if (!loaded) {
         return false;
     }
     add_legacy_tlcs();
