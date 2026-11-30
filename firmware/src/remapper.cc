@@ -144,7 +144,11 @@ uint32_t processing_time;
 bool expression_valid[NEXPRESSIONS] = { false };
 
 std::unordered_map<uint64_t, int32_t> monitor_input_state;  // tlc << 32 | usage -> last value reported
-uint8_t monitor_usages_queued = 0;
+uint8_t monitor_bytes_queued = 0;
+// Of the last item in the report that's being put together.
+uint16_t monitor_prev_port = 0;
+uint16_t monitor_prev_page = 0;
+uint8_t monitor_prev_tlc = 0;  // intern_tlc()
 uint16_t monitor_rotation = 0;
 monitor_report_t monitor_report[2] = { { .report_id = REPORT_ID_MONITOR }, { .report_id = REPORT_ID_MONITOR } };
 uint8_t monitor_report_idx = 0;
@@ -1817,7 +1821,7 @@ bool send_report(send_report_t do_send_report) {
 }
 
 bool send_monitor_report(send_report_t do_send_report) {
-    if ((monitor_usages_queued == 0) || suspended) {
+    if ((monitor_bytes_queued == 0) || suspended) {
         return false;
     }
 
@@ -1825,23 +1829,59 @@ bool send_monitor_report(send_report_t do_send_report) {
 
     monitor_report_idx = (monitor_report_idx + 1) % 2;
     memset(&(monitor_report[monitor_report_idx].items), 0, sizeof(monitor_report[0].items));
-    monitor_usages_queued = 0;
+    monitor_bytes_queued = 0;
+    monitor_prev_port = 0;
+    monitor_prev_page = 0;
+    monitor_prev_tlc = 0;
 
     return sent;
+}
+
+static uint8_t* put_varint(uint8_t* ptr, uint32_t value) {
+    while (value >= 0x80) {
+        *ptr++ = value | 0x80;
+        value >>= 7;
+    }
+    *ptr++ = value;
+    return ptr;
 }
 
 // Returns false if the monitor report is full. Callers only record a value as
 // reported if it was queued, so that a change that didn't fit gets sent later.
 bool monitor_usage(uint32_t usage, int32_t value, uint16_t port, uint8_t tlc) {
-    if (monitor_usages_queued == sizeof(monitor_report[0].items) / sizeof(monitor_report[0].items[0])) {
+    uint16_t page = usage >> 16;
+    tlc = canonical_tlc(usage, tlc);
+
+    uint8_t item[MONITOR_MAX_ITEM_SIZE];
+    uint8_t* ptr = item + 1;
+    item[0] = (value == 0) ? MONITOR_VALUE_0 : ((value == 1) ? MONITOR_VALUE_1 : MONITOR_VALUE_FOLLOWS);
+    if (port != monitor_prev_port) {
+        item[0] |= MONITOR_HAS_PORT;
+        ptr = put_varint(ptr, port);
+    }
+    if (tlc != monitor_prev_tlc) {
+        item[0] |= MONITOR_HAS_TLC;
+        ptr = put_varint(ptr, tlc_usage(tlc) >> 16);
+        ptr = put_varint(ptr, tlc_usage(tlc) & 0xFFFF);
+    }
+    if (page != monitor_prev_page) {
+        item[0] |= MONITOR_HAS_PAGE;
+        ptr = put_varint(ptr, page);
+    }
+    ptr = put_varint(ptr, usage & 0xFFFF);
+    if ((item[0] & MONITOR_VALUE_MASK) == MONITOR_VALUE_FOLLOWS) {
+        ptr = put_varint(ptr, ((uint32_t) value << 1) ^ (uint32_t) (value >> 31));
+    }
+
+    uint8_t size = ptr - item;
+    if (size > sizeof(monitor_report[0].items) - monitor_bytes_queued) {
         return false;
     }
-    monitor_report[monitor_report_idx].items[monitor_usages_queued++] = {
-        .tlc = tlc_usage(canonical_tlc(usage, tlc)),
-        .usage = usage,
-        .value = value,
-        .port = port,
-    };
+    memcpy(monitor_report[monitor_report_idx].items + monitor_bytes_queued, item, size);
+    monitor_bytes_queued += size;
+    monitor_prev_port = port;
+    monitor_prev_page = page;
+    monitor_prev_tlc = tlc;
     return true;
 }
 
@@ -2034,7 +2074,7 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     }
 
     if (monitor_enabled) {
-        // The monitor report only has room for a few inputs. Buttons go first so
+        // The monitor report only has room for so many inputs. Buttons go first so
         // that inputs that change all the time (noisy sticks, gyros) can't crowd
         // them out. The rest take turns: we start at a different place each time.
         auto const& usage_map = their_usages[interface][report_id];

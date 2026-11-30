@@ -6,6 +6,13 @@ import { BLOB_CONFIG, BLOB_DEVICE_INFO, READ_BEGIN, SUPPORTED_COMPAT_VERSION, sl
 
 const REPORT_ID_CONFIG = 100;
 const REPORT_ID_MONITOR = 101;
+const MONITOR_VALUE_MASK = 0x03;
+const MONITOR_END = 0;
+const MONITOR_VALUE_1 = 2;
+const MONITOR_VALUE_FOLLOWS = 3;
+const MONITOR_HAS_PORT = 1 << 2;
+const MONITOR_HAS_PAGE = 1 << 3;
+const MONITOR_HAS_TLC = 1 << 4;
 const CONFIG_SIZE = 32;
 // Version of the JSON config file format, of the legacy config protocol and the
 // Config message's config_version.
@@ -1768,19 +1775,60 @@ function validate_ui_expressions() {
     }
 }
 
+// The items of a monitor report, see monitor_report_t in the firmware.
+function decode_monitor_report(data) {
+    let pos = 0;
+    const varint = function () {
+        let value = 0;
+        let shift = 0;
+        let byte;
+        do {
+            byte = data.getUint8(pos++);
+            value |= (byte & 0x7F) << shift;
+            shift += 7;
+        } while (byte & 0x80);
+        return value >>> 0;
+    }
+
+    let items = [];
+    let port = 0;
+    let tlc = 0;
+    let page = 0;
+    while (pos < data.byteLength) {
+        const header = data.getUint8(pos++);
+        const value_type = header & MONITOR_VALUE_MASK;
+        if (value_type == MONITOR_END) {
+            break;
+        }
+        if (header & MONITOR_HAS_PORT) {
+            port = varint();
+        }
+        if (header & MONITOR_HAS_TLC) {
+            const tlc_page = varint();
+            tlc = ((tlc_page << 16) | varint()) >>> 0;
+        }
+        if (header & MONITOR_HAS_PAGE) {
+            page = varint();
+        }
+        const usage = ((page << 16) | varint()) >>> 0;
+        let value = (value_type == MONITOR_VALUE_1) ? 1 : 0;
+        if (value_type == MONITOR_VALUE_FOLLOWS) {
+            const zigzag = varint();
+            value = (zigzag >>> 1) ^ -(zigzag & 1);
+        }
+        items.push({ tlc, usage, value, port });
+    }
+    return items;
+}
+
 function input_report_received(event) {
     if (event.reportId == REPORT_ID_MONITOR) {
         document.querySelectorAll('.monitor_row').forEach((element) => {
             element.classList.remove('bg-light');
         });
-        // Four items: top-level collection (4 bytes), usage (4), value (4), port path (2).
-        for (let i = 0; i < 4; i++) {
-            const tlc = event.data.getUint32(i * 14, true);
-            const usage_int = event.data.getUint32(i * 14 + 4, true);
-            const value = event.data.getInt32(i * 14 + 8, true);
-            const port = event.data.getUint16(i * 14 + 12, true);
-            if (usage_int != 0) {
-                update_monitor_ui(join_usage(tlc, usage_int), value, port);
+        for (const item of decode_monitor_report(event.data)) {
+            if (item.usage != 0) {
+                update_monitor_ui(join_usage(item.tlc, item.usage), item.value, item.port);
             }
         }
     }

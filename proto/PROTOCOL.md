@@ -24,7 +24,7 @@ The framing version is 19. Firmware before the protobuf config had a 32-byte rep
 
 ## Commands
 
-Action commands have the same ids as before the protobuf config: `RESET_INTO_BOOTSEL`, `SUSPEND`, `RESUME`, `PAIR_NEW_DEVICE`, `CLEAR_BONDS`, `FLASH_B_SIDE`, `SET_MONITOR_ENABLED`.
+Action commands have the same ids as before the protobuf config: `RESET_INTO_BOOTSEL`, `SUSPEND`, `RESUME`, `PAIR_NEW_DEVICE`, `CLEAR_BONDS`, `FLASH_B_SIDE`, `SET_MONITOR_ENABLED`. The monitor's reports are described [below](#monitor-reports).
 
 Everything else is a blob transfer. A blob id selects what's transferred: `0` = Config (read/write), `1` = DeviceInfo (read-only), `2` = HardwareConfig (read/write).
 
@@ -136,3 +136,29 @@ The same code as on RP2040/RP2350: the A/B slots of `config_storage.cc`, with pl
 - **Stack:** the main thread's stack is 2 KB, and decoding a config takes most of it, so `main()` keeps its own frame small (see the comments there).
 - **nanopb:** the build uses the nanopb that comes with the nRF Connect SDK. The generator in `firmware/nanopb` doesn't work with the Python protobuf module in the Zephyr CI image.
 - **Not here:** `HardwareConfig` (pin overrides) and GPIO.
+
+## Monitor reports
+
+While the monitor is enabled, the device sends input reports with ID 101 on the config interface. The 63 bytes after the report ID are a sequence of items, followed by zeros if there's room left. Each item is a header byte and then, in this order:
+
+| field | present if |
+| --- | --- |
+| port path | header bit 2 |
+| usage page of the top-level collection | header bit 4 |
+| usage ID of the top-level collection | header bit 4 |
+| usage page | header bit 3 |
+| usage ID | always |
+| value | header bits 0-1 are 3 |
+
+All of them are varints like in protobuf (7 bits per byte, least significant first, high bit set if more follow). The value is zigzag encoded, like protobuf's `sint32`.
+
+| header bits 0-1 | meaning |
+| --- | --- |
+| 0 | no more items in this report |
+| 1 | the value is 0 |
+| 2 | the value is 1 |
+| 3 | the value follows |
+
+Bits 5-7 of the header are 0.
+
+A port path, top-level collection or usage page that's not present is the same as the previous item's. Each report starts with all of them at 0, so a lost report doesn't affect the ones that come after it. A top-level collection of 0 means it's not known. The port path is as in `Mapping.source_port`, 0 for inputs that don't come from a device.

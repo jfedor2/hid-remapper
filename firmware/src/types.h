@@ -453,18 +453,30 @@ struct __attribute__((packed)) monitor_t {
     uint8_t enabled;
 };
 
-struct __attribute__((packed)) monitor_report_item_t {
-    uint32_t tlc;  // top-level collection, usage page << 16 | usage (0 = unknown)
-    uint32_t usage;
-    int32_t value;
-    uint16_t port;  // port_path()
-};
-
+// Items of varying length, zeros after the last one. An item is a header byte
+// followed by varints (like protobuf's):
+// - port path, if MONITOR_HAS_PORT,
+// - usage page and ID of the top-level collection, if MONITOR_HAS_TLC,
+// - usage page, if MONITOR_HAS_PAGE,
+// - usage ID,
+// - value (zigzag encoded), if the header says MONITOR_VALUE_FOLLOWS.
+// A port, top-level collection or usage page that's not there is the same as the
+// previous item's, or 0 if it's the first one in the report.
 struct __attribute__((packed)) monitor_report_t {
     uint8_t report_id;
-    monitor_report_item_t items[4];
-    uint8_t padding[7];  // the report is 64 bytes
+    uint8_t items[63];
 };
+
+#define MONITOR_VALUE_MASK 0x03
+#define MONITOR_END 0  // no more items in the report
+#define MONITOR_VALUE_0 1
+#define MONITOR_VALUE_1 2
+#define MONITOR_VALUE_FOLLOWS 3
+#define MONITOR_HAS_PORT (1 << 2)
+#define MONITOR_HAS_PAGE (1 << 3)
+#define MONITOR_HAS_TLC (1 << 4)
+// The header and, at their longest, port, TLC page and ID, page, ID, value.
+#define MONITOR_MAX_ITEM_SIZE (1 + 3 + 3 + 3 + 3 + 3 + 5)
 
 struct __attribute__((packed)) uint16_val_t {
     uint16_t val;
