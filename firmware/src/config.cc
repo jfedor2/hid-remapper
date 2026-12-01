@@ -151,7 +151,7 @@ void load_config_v3_v4(const uint8_t* persisted_config) {
                 macros[i].entries.push_back({});
                 macros[i].entries.back().reserve(entry_len);
                 for (int k = 0; k < entry_len; k++) {
-                    macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                    macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                     macros_config_ptr += sizeof(macro_item_t);
                 }
             }
@@ -185,7 +185,7 @@ void load_config_v5(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -218,7 +218,7 @@ void load_config_v6(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -274,7 +274,7 @@ void load_config_v7_v8(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -333,7 +333,7 @@ void load_config_v9(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -394,7 +394,7 @@ void load_config_v10(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -455,7 +455,7 @@ void load_config_v11(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -515,7 +515,7 @@ void load_config_v12(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -583,7 +583,7 @@ void load_config_v13(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }
@@ -741,7 +741,7 @@ static bool load_legacy_config(const uint8_t* persisted_config) {
             macros[i].entries.push_back({});
             macros[i].entries.back().reserve(entry_len);
             for (int k = 0; k < entry_len; k++) {
-                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0 });
+                macros[i].entries.back().push_back((macro_usage_t){ .usage = ((macro_item_t*) macros_config_ptr)->usage, .tlc = 0, .value = 1 });
                 macros_config_ptr += sizeof(macro_item_t);
             }
         }

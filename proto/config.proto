@@ -87,12 +87,16 @@ message Macro {
     bool repeating = 4;
 }
 
-// Usages pressed together in one step of a macro.
+// Usages pressed (or given values) together in one step of a macro.
 message MacroEntry {
     repeated fixed32 usages = 1 [packed = true];
     // The top-level collection of each usage, as Mapping.target_collection, in
     // order. Only there if any of them has one.
     repeated fixed32 collections = 2 [packed = true];
+    // The value of each usage, in order. Absent (or shorter) = 1 for the rest.
+    // Relative usages get theirs once, at the start of the step, others have it
+    // for as long as the step lasts. At most 23 bits and a sign.
+    repeated sint32 values = 3 [packed = true];
 }
 
 message Expression {

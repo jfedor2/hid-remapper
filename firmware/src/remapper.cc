@@ -132,6 +132,7 @@ std::vector<int32_t*> relative_usages;  // device interfaces' states for relativ
 
 struct macro_entry_t {
     uint16_t duration_left;
+    bool started = false;
     std::vector<macro_usage_t> items;
 };
 
@@ -1623,6 +1624,20 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
     return 0;
 }
 
+// Adds to whatever mappings move it by in this frame. Scrolling is in lines, not in
+// the fractions of them that we send when the host enables hi-res scrolling.
+static void add_relative_macro_value(const macro_usage_t& item, const usage_def_t& our_usage) {
+    int32_t value = item.value;
+    if (((item.usage == V_SCROLL_USAGE) || (item.usage == H_SCROLL_USAGE)) &&
+        (resolution_multiplier & resolution_multiplier_masks[item.usage == H_SCROLL_USAGE])) {
+        value *= RESOLUTION_MULTIPLIER;
+    }
+    bool is_signed = our_usage.logical_minimum < 0;
+    // Multiplied by 1000 it has to fit in 32 bits too.
+    int32_t max = (1 << (std::min<uint8_t>(our_usage.size, 21) - is_signed)) - 1;
+    accumulated[our_usage_key(item.tlc, item.usage)] += std::clamp<int32_t>(value, is_signed ? -max : 0, max) * 1000;
+}
+
 void process_mapping() {
     if (suspended) {
         return;
@@ -1841,14 +1856,15 @@ void process_mapping() {
         for (auto const& item : macro_queue.front().items) {
             uint32_t usage = item.usage;
             if (is_ours(usage, item.tlc, GPIO_USAGE_PAGE)) {
-                put_bits(gpio_out_state, sizeof(gpio_out_state), (uint16_t) (usage & 0xFFFF), 1, 1);
+                put_bits(gpio_out_state, sizeof(gpio_out_state), (uint16_t) (usage & 0xFFFF), 1, item.value != 0);
             } else if (is_ours(usage, item.tlc, DPAD_USAGE_PAGE) && have_dpad) {
-                put_bits(&dpad_state, sizeof(dpad_state), (uint16_t) (usage & 0xFFFF) - 1, 1, 1);
+                put_bits(&dpad_state, sizeof(dpad_state), (uint16_t) (usage & 0xFFFF) - 1, 1, item.value != 0);
             } else {
                 const usage_usage_def_t* array_usage = find_our_array_usage(item.tlc, usage);
                 if (array_usage != NULL) {
                     our_report_t* our_report = find_our_report(array_usage->usage_def.report_id);
-                    for (unsigned int i = 0; (our_report != nullptr) && (i < array_usage->usage_def.count); i++) {
+                    // keys can be pressed, but zero doesn't release one that a mapping pressed
+                    for (unsigned int i = 0; (our_report != nullptr) && (item.value != 0) && (i < array_usage->usage_def.count); i++) {
                         int32_t existing_val = get_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size);
                         // theoretically zero could be a valid index, but let's ignore that for now
                         if (existing_val == 0) {
@@ -1862,13 +1878,20 @@ void process_mapping() {
                     if (found != NULL) {
                         const usage_def_t& our_usage = *found;
                         our_report_t* our_report = find_our_report(our_usage.report_id);
-                        if (our_report != nullptr) {
-                            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, 1);
+                        if (our_usage.is_relative) {
+                            if (!macro_queue.front().started) {
+                                add_relative_macro_value(item, our_usage);
+                            }
+                        } else if (our_report != nullptr) {
+                            // Like with mappings, no negative values.
+                            int32_t max = (our_usage.size < 24) ? ((1 << our_usage.size) - 1) : MACRO_VALUE_MAX;
+                            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, std::clamp<int32_t>(item.value, 0, max));
                         }
                     }
                 }
             }
         }
+        macro_queue.front().started = true;
         if (macro_queue.front().duration_left > 0) {
             macro_queue.front().duration_left--;
         } else {

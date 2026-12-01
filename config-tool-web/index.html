@@ -492,7 +492,7 @@
     <template id="macro_item_template">
         <div class="btn-group macro_item col-auto">
             <button type="button" class="delete_macro_item btn btn-primary">×</button>
-            <button type="button" class="macro_item_usage btn btn-primary" data-hid-usage="0x00000000">
+            <button type="button" class="macro_item_usage btn btn-primary" data-macro-item="0x00000000">
                 <span class="button_label">Nothing</span>
             </button>
         </div>
@@ -666,6 +666,12 @@
                         </div>
                         <div class="col-auto hub_port_inputs">
                             <select class="form-select hub_port_dropdown" id="target_port_itf"><option value="0">all</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option></select>
+                        </div>
+                        <div class="col-auto macro_value_inputs d-none">
+                            <label for="macro_value_input" class="col-form-label">Value</label>
+                        </div>
+                        <div class="col-auto macro_value_inputs d-none">
+                            <input type="number" id="macro_value_input" class="form-control text-end" style="max-width: 120px;">
                         </div>
                         <div class="col">
                         </div>

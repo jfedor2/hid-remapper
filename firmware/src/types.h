@@ -322,11 +322,15 @@ struct __attribute__((packed)) mapping_config_t {
     uint8_t target_tlc = 0;  // top-level collection of the target usage, intern_tlc()
 };
 
-// A usage in a macro: our output usage and its top-level collection (intern_tlc()).
-struct __attribute__((packed)) macro_usage_t {
+// A usage in a macro: our output usage, its top-level collection (intern_tlc()) and
+// the value it gets.
+struct macro_usage_t {
     uint32_t usage;
-    uint8_t tlc;
+    uint32_t tlc : 8;
+    int32_t value : 24;  // always set it: a bit-field default needs C++20
 };
+
+#define MACRO_VALUE_MAX 0x7FFFFF
 
 struct macro_t {
     std::vector<std::vector<macro_usage_t>> entries;

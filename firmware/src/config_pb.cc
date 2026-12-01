@@ -118,15 +118,30 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
     return true;
 }
 
+static bool decode_sint32_list(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* list = (std::vector<int32_t>*) *arg;
+    while (stream->bytes_left) {
+        int64_t value;
+        if (!pb_decode_svarint(stream, &value) || (value < INT32_MIN) || (value > INT32_MAX)) {
+            return false;
+        }
+        list->push_back(value);
+    }
+    return true;
+}
+
 static bool decode_macro_entry(pb_istream_t* stream, const pb_field_t* field, void** arg) {
     auto* entries = (std::vector<std::vector<macro_usage_t>>*) *arg;
     std::vector<uint32_t> usages;
     std::vector<uint32_t> collections;
+    std::vector<int32_t> values;
     hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
     e.usages.funcs.decode = decode_fixed32_list;
     e.usages.arg = &usages;
     e.collections.funcs.decode = decode_fixed32_list;
     e.collections.arg = &collections;
+    e.values.funcs.decode = decode_sint32_list;
+    e.values.arg = &values;
     if (!pb_decode(stream, hid_remapper_MacroEntry_fields, &e)) {
         return false;
     }
@@ -134,7 +149,11 @@ static bool decode_macro_entry(pb_istream_t* stream, const pb_field_t* field, vo
     entry.reserve(usages.size());
     for (size_t i = 0; i < usages.size(); i++) {
         uint8_t tlc = (i < collections.size()) ? intern_tlc(collections[i]) : 0;
-        entry.push_back((macro_usage_t){ .usage = usages[i], .tlc = canonical_tlc(usages[i], tlc) });
+        int32_t value = (i < values.size()) ? values[i] : 1;
+        if ((value < -MACRO_VALUE_MAX) || (value > MACRO_VALUE_MAX)) {
+            return false;
+        }
+        entry.push_back((macro_usage_t){ .usage = usages[i], .tlc = canonical_tlc(usages[i], tlc), .value = value });
     }
     return true;
 }
@@ -457,6 +476,30 @@ static bool encode_macro_usages(pb_ostream_t* stream, const pb_field_t* field, v
     return true;
 }
 
+// Only if any of them isn't 1.
+static bool encode_macro_values(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    auto* entry = (const std::vector<macro_usage_t>*) *arg;
+    pb_ostream_t sizing = PB_OSTREAM_SIZING;
+    bool any = false;
+    for (auto const& item : *entry) {
+        pb_encode_svarint(&sizing, item.value);
+        any |= (item.value != 1);
+    }
+    if (!any) {
+        return true;
+    }
+    if (!pb_encode_tag(stream, PB_WT_STRING, field->tag) ||
+        !pb_encode_varint(stream, sizing.bytes_written)) {
+        return false;
+    }
+    for (auto const& item : *entry) {
+        if (!pb_encode_svarint(stream, item.value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool encode_macro_entries(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
     auto* entries = (const std::vector<std::vector<macro_usage_t>>*) *arg;
     for (auto const& entry : *entries) {
@@ -465,6 +508,8 @@ static bool encode_macro_entries(pb_ostream_t* stream, const pb_field_t* field, 
         e.usages.arg = (void*) &entry;
         e.collections.funcs.encode = encode_macro_usages<true>;
         e.collections.arg = (void*) &entry;
+        e.values.funcs.encode = encode_macro_values;
+        e.values.arg = (void*) &entry;
         // Empty entries are written too: they're steps of the macro.
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_MacroEntry_fields, &e)) {

@@ -27,6 +27,8 @@ const DEFAULT_GPIO_DEBOUNCE_TIME = 5;
 const DEFAULT_SCALING = 1000;
 const DEFAULT_MACRO_ENTRY_DURATION = 1;
 const MAX_MACRO_ENTRY_DURATION = 65535;
+const DEFAULT_MACRO_VALUE = 1;
+const MAX_MACRO_VALUE = 0x7FFFFF;
 const CUSTOM_DESCRIPTOR_NUMBER = 6;
 const CUSTOM_DESCRIPTOR_MAX_SIZE = 1024;
 const STATUS_DECODE_ERROR = 6;
@@ -437,7 +439,8 @@ function config_from_pb(c, pb) {
                 'entry_duration': macro.entry_duration + 1,
                 'repeating': macro.repeating,
                 'entries': macro.entries.map((entry) =>
-                    entry.usages.map((usage, i) => join_usage(entry.collections?.[i] ?? 0, usage))),
+                    entry.usages.map((usage, i) => join_macro_item(
+                        join_usage(entry.collections?.[i] ?? 0, usage), entry.values?.[i] ?? DEFAULT_MACRO_VALUE))),
             };
         }
     }
@@ -543,10 +546,14 @@ function config_to_pb(cfg) {
                 'entry_duration': macro['entry_duration'] - 1,
                 'repeating': macro['repeating'],
                 'entries': macro['entries'].map((entry) => {
-                    const items = entry.map(split_usage);
+                    const values = entry.map((item) => split_macro_item(item).value);
+                    const items = entry.map((item) => split_usage(split_macro_item(item).usage));
                     const macro_entry = { 'usages': items.map((item) => item.usage) };
                     if (items.some((item) => item.tlc != 0)) {
                         macro_entry['collections'] = items.map((item) => item.tlc);
+                    }
+                    if (values.some((value) => value != DEFAULT_MACRO_VALUE)) {
+                        macro_entry['values'] = values;
                     }
                     return macro_entry;
                 }),
@@ -726,9 +733,7 @@ function set_macros_ui_state() {
             for (const item of entry) {
                 const item_element = add_macro_item(entry_element);
                 const usage_button_element = item_element.querySelector('.macro_item_usage');
-                usage_button_element.querySelector('.button_label').innerText = readable_target_usage_name(item);
-                usage_button_element.title = usage_text(item);
-                usage_button_element.setAttribute('data-hid-usage', item);
+                set_macro_item_button(usage_button_element, item);
             }
             if (entry.length == 0) {
                 add_macro_item(entry_element);
@@ -989,7 +994,11 @@ function convert_usages(cfg, convert) {
         mapping['target_usage'] = convert_if_usage(mapping['target_usage']);
     }
     if (Array.isArray(cfg['macros'])) {
-        const convert_entries = (entries) => entries.map((entry) => entry.map(convert_if_usage));
+        const convert_item = (item) => {
+            const { usage, value } = split_macro_item(String(item));
+            return join_macro_item(convert_if_usage(usage), value);
+        };
+        const convert_entries = (entries) => entries.map((entry) => entry.map(convert_item));
         cfg['macros'] = cfg['macros'].map((macro) => Array.isArray(macro) ?
             convert_entries(macro) :  // older files
             { ...macro, 'entries': convert_entries(macro['entries']) });
@@ -1311,10 +1320,13 @@ function show_usage_modal(mapping_, source_or_target, element_) {
                 if (mapping !== null) {
                     mapping[source_or_target + '_usage'] = usage;
                 }
-                element.querySelector('.button_label').innerText =
-                    source_or_target == "source" ? readable_usage_name(usage) : readable_target_usage_name(usage);
-
-                element.title = usage_text(usage);
+                if (source_or_target == "macro_item") {
+                    set_macro_item_button(element, join_macro_item(usage, macro_value_input_value()));
+                } else {
+                    element.querySelector('.button_label').innerText =
+                        source_or_target == "source" ? readable_usage_name(usage) : readable_target_usage_name(usage);
+                    element.title = usage_text(usage);
+                }
 
                 if (source_or_target == "target") {
                     set_forced_layers(mapping, element.closest(".mapping_container"));
@@ -1325,7 +1337,6 @@ function show_usage_modal(mapping_, source_or_target, element_) {
                 }
 
                 if (source_or_target == "macro_item") {
-                    element.setAttribute('data-hid-usage', usage);
                     set_macros_config_from_ui_state();
                 }
 
@@ -1333,8 +1344,18 @@ function show_usage_modal(mapping_, source_or_target, element_) {
             });
         });
         const hub_port_container = modal_element.querySelector('.hub_port_container');
+        hub_port_container.querySelectorAll('.macro_value_inputs').forEach((x) => x.classList.toggle('d-none', source_or_target != "macro_item"));
         if (source_or_target == "macro_item") {
             hub_port_container.querySelectorAll('.hub_port_inputs').forEach((x) => x.classList.add('d-none'));
+            const { usage, value } = split_macro_item(element_.getAttribute('data-macro-item'));
+            const old_input = document.getElementById('macro_value_input');
+            const value_input = old_input.cloneNode(true);
+            old_input.parentElement.replaceChild(value_input, old_input); // to clear existing event listeners
+            value_input.value = (value == DEFAULT_MACRO_VALUE) ? '' : value;
+            value_input.addEventListener("input", function () {
+                set_macro_item_button(element_, join_macro_item(usage, macro_value_input_value()));
+                set_macros_config_from_ui_state();
+            });
         } else {
             if (source_or_target == "target") {
                 hub_port_container.querySelectorAll('.hub_port_inputs').forEach((x) => x.classList.remove('d-none'));
@@ -1624,9 +1645,9 @@ function set_macros_config_from_ui_state() {
         for (const entry_element of macro_element.querySelectorAll('.macro_entry')) {
             let entry = [];
             for (const item_element of entry_element.querySelectorAll('.macro_item_usage')) {
-                const usage = item_element.getAttribute('data-hid-usage');
-                if (usage != '0x00000000') {
-                    entry.push(usage);
+                const item = item_element.getAttribute('data-macro-item');
+                if (split_macro_item(item).usage != '0x00000000') {
+                    entry.push(item);
                 }
             }
             macro['entries'].push(entry);
@@ -1707,6 +1728,34 @@ function ignore_auth_dev_inputs_onchange() {
 
 function normalize_gamepad_inputs_onchange() {
     config['normalize_gamepad_inputs'] = document.getElementById("normalize_gamepad_inputs_checkbox").checked;
+}
+
+// Items in macros are usages, with "=" and a value if it's not 1.
+function split_macro_item(item) {
+    const [usage, value] = item.split('=');
+    return { usage, value: parse_macro_value(value) };
+}
+
+function join_macro_item(usage, value) {
+    return (value == DEFAULT_MACRO_VALUE) ? usage : (usage + '=' + value);
+}
+
+function parse_macro_value(text) {
+    const value = parseInt(text, 10);
+    return isNaN(value) ? DEFAULT_MACRO_VALUE : Math.min(Math.max(value, -MAX_MACRO_VALUE), MAX_MACRO_VALUE);
+}
+
+function macro_value_input_value() {
+    return parse_macro_value(document.getElementById('macro_value_input').value);
+}
+
+function set_macro_item_button(button, item) {
+    const { usage, value } = split_macro_item(item);
+    const is_nothing = (usage == '0x00000000');
+    button.querySelector('.button_label').innerText = is_nothing ? readable_target_usage_name(usage) :
+        join_macro_item(readable_target_usage_name(usage), value);
+    button.title = usage_text(usage);
+    button.setAttribute('data-macro-item', item);
 }
 
 function empty_macro() {
