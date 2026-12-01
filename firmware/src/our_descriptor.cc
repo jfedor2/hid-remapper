@@ -799,6 +799,15 @@ const uint8_t config_report_descriptor[] = {
     0x95, 0x3F,               //   Report Count (63)
     0x81, 0x02,               //   Input (Data,Var,Abs,No Wrap,Linear,Preferred State,No Null Position)
     0xC0,                     // End Collection
+
+    0x09, 0x22,           // Usage (0x22)
+    0xA1, 0x01,           // Collection (Application)
+    0x09, 0x22,           //   Usage (0x22)
+    0x85, REPORT_ID_LOG,  //   Report ID (REPORT_ID_LOG)
+    0x75, 0x08,           //   Report Size (8)
+    0x95, 0x3F,           //   Report Count (63)
+    0x81, 0x02,           //   Input (Data,Var,Abs,No Wrap,Linear,Preferred State,No Null Position)
+    0xC0,                 // End Collection
 };
 
 const uint32_t config_report_descriptor_length = sizeof(config_report_descriptor);

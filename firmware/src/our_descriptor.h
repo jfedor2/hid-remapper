@@ -13,6 +13,7 @@
 #define REPORT_ID_MULTIPLIER 99
 #define REPORT_ID_CONFIG 100
 #define REPORT_ID_MONITOR 101
+#define REPORT_ID_LOG 102
 
 // Built-in descriptors, plus one the user defines.
 #define NOUR_BUILTIN_DESCRIPTORS 6

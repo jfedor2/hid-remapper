@@ -38,6 +38,7 @@ extern "C" {
 #include "config_pb.h"
 #include "descriptor_parser.h"
 #include "globals.h"
+#include "message_log.h"
 #include "our_descriptor.h"
 #include "our_gpio.h"
 #include "platform.h"
@@ -360,6 +361,9 @@ static uint8_t bond_slot_for_addr(const bd_addr_t addr) {
 }
 
 static void start_pairing() {
+    if (!pairing_mode) {
+        log_message(LogType::GENERAL, "Entered pairing mode");
+    }
     pairing_mode = true;
     pairing_started_ms = to_ms_since_boot(get_absolute_time());
     connect_attempts_count = 0;
@@ -376,6 +380,7 @@ static void stop_pairing() {
         return;
     }
     BT_LOG("pairing mode OFF");
+    log_message(LogType::GENERAL, "Exited pairing mode");
     pairing_mode = false;
     connect_attempts_count = 0;
     if (hci_ready && !connecting) {
@@ -389,6 +394,17 @@ static void resume_inquiry_if_pairing() {
         BT_LOG("resuming inquiry");
         gap_inquiry_start(INQUIRY_DURATION);
     }
+}
+
+// A failed attempt can end in several events. We log the first one.
+static bool pairing_failure_logged = false;
+
+static void log_pairing_failed(const bd_addr_t addr, uint8_t status) {
+    if (pairing_failure_logged) {
+        return;
+    }
+    pairing_failure_logged = connecting;
+    log_message(LogType::GENERAL, "Pairing with %s failed (0x%02x)", bd_addr_to_str(addr), status);
 }
 
 static void connect_finished() {
@@ -676,12 +692,18 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
         case HCI_EVENT_LINK_KEY_NOTIFICATION:
             reverse_bd_addr(&packet[2], addr);
             BT_LOG("link key notification for %s", bd_addr_to_str(addr));
+            log_message(LogType::GENERAL, "Paired with %s", bd_addr_to_str(addr));
             break;
 
         case HCI_EVENT_AUTHENTICATION_COMPLETE:
             BT_LOG("authentication complete: handle 0x%04x status 0x%02x",
                 hci_event_authentication_complete_get_connection_handle(packet),
                 hci_event_authentication_complete_get_status(packet));
+            if (connecting &&
+                (hci_event_authentication_complete_get_connection_handle(packet) == connecting_handle) &&
+                (hci_event_authentication_complete_get_status(packet) != ERROR_CODE_SUCCESS)) {
+                log_pairing_failed(connecting_addr, hci_event_authentication_complete_get_status(packet));
+            }
             break;
 
         case HCI_EVENT_ENCRYPTION_CHANGE:
@@ -715,6 +737,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             hci_event_simple_pairing_complete_get_bd_addr(packet, addr);
             BT_LOG("pairing with %s complete, status 0x%02x",
                 bd_addr_to_str(addr), hci_event_simple_pairing_complete_get_status(packet));
+            if (hci_event_simple_pairing_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+                log_pairing_failed(addr, hci_event_simple_pairing_complete_get_status(packet));
+            }
             break;
 
         case GAP_EVENT_INQUIRY_RESULT: {
@@ -768,6 +793,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             // Stop inquiry for the duration of the connection setup.
             gap_inquiry_stop();
             connecting = true;
+            pairing_failure_logged = false;
             connecting_started_ms = to_ms_since_boot(get_absolute_time());
             bd_addr_copy(connecting_addr, addr);
             connecting_handle = HCI_CON_HANDLE_INVALID;
@@ -776,6 +802,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             connecting_cid = cid;
             BT_LOG("  connecting to %s (cid 0x%04x, status 0x%02x)", bd_addr_to_str(addr), cid, status);
             if (status != ERROR_CODE_SUCCESS) {
+                log_pairing_failed(connecting_addr, status);
                 connect_finished();
             }
             break;
@@ -817,6 +844,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     }
                     if (status != ERROR_CODE_SUCCESS) {
                         BT_LOG("connection to %s failed, status 0x%02x", bd_addr_to_str(addr), status);
+                        if (pairing_mode) {
+                            log_pairing_failed(addr, status);
+                        }
                         resume_inquiry_if_pairing();
                         break;
                     }
@@ -1079,6 +1109,9 @@ int main() {
         if (bt_usb_hid_ready(0) || bt_usb_suspended()) {
             send_report(bt_usb_do_send_report);
         }
+        if (bt_usb_hid_ready(1)) {
+            send_log_report(bt_usb_do_send_report);
+        }
         if (monitor_enabled && bt_usb_hid_ready(1)) {
             send_monitor_report(bt_usb_do_send_report);
         }
@@ -1089,6 +1122,7 @@ int main() {
         if (connecting &&
             (to_ms_since_boot(get_absolute_time()) - connecting_started_ms > CONNECT_TIMEOUT_MS)) {
             BT_LOG("connect attempt to %s timed out", bd_addr_to_str(connecting_addr));
+            log_pairing_failed(connecting_addr, ERROR_CODE_CONNECTION_TIMEOUT);
             abort_connect();
         }
 

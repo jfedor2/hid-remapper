@@ -6,6 +6,8 @@ import { BLOB_CONFIG, BLOB_DEVICE_INFO, READ_BEGIN, SUPPORTED_COMPAT_VERSION, sl
 
 const REPORT_ID_CONFIG = 100;
 const REPORT_ID_MONITOR = 101;
+const REPORT_ID_LOG = 102;
+const MAX_LOG_LINES = 1000;
 const MONITOR_VALUE_MASK = 0x03;
 const MONITOR_END = 0;
 const MONITOR_VALUE_1 = 2;
@@ -215,6 +217,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("ignore_auth_dev_inputs_checkbox").addEventListener("change", ignore_auth_dev_inputs_onchange);
     document.getElementById("normalize_gamepad_inputs_checkbox").addEventListener("change", normalize_gamepad_inputs_onchange);
 
+    document.getElementById("nav-actions-tab").addEventListener("shown.bs.tab", scroll_log_to_bottom);
     document.getElementById("nav-monitor-tab").addEventListener("shown.bs.tab", monitor_tab_shown);
     document.getElementById("nav-monitor-tab").addEventListener("hide.bs.tab", monitor_tab_hide);
 
@@ -2100,6 +2103,36 @@ function input_report_received(event) {
             }
         }
     }
+    if (event.reportId == REPORT_ID_LOG) {
+        const { text } = decode_log_report(event.data);
+        add_to_log(text);
+    }
+}
+
+// The message type (they're all 0 for now) and the text.
+function decode_log_report(data) {
+    const bytes = new Uint8Array(data.buffer, data.byteOffset + 1, data.byteLength - 1);
+    const end = bytes.indexOf(0);
+    return {
+        type: data.getUint8(0),
+        text: new TextDecoder().decode((end >= 0) ? bytes.subarray(0, end) : bytes),
+    };
+}
+
+function add_to_log(text) {
+    const element = document.getElementById('log');
+    const at_bottom = element.scrollTop + element.clientHeight >= element.scrollHeight - 5;
+    const lines = element.value.split('\n').slice(0, -1);  // the last one is empty
+    lines.push(text);
+    element.value = lines.slice(-MAX_LOG_LINES).join('\n') + '\n';
+    if (at_bottom) {
+        scroll_log_to_bottom();
+    }
+}
+
+function scroll_log_to_bottom() {
+    const element = document.getElementById('log');
+    element.scrollTop = element.scrollHeight;
 }
 
 function update_monitor_ui(usage, value, port) {

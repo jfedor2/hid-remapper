@@ -456,6 +456,7 @@ enum class MutexId : int8_t {
     MACROS,
     EXPRESSIONS,
     QUIRKS,
+    LOG,
     N
 };
 
@@ -498,6 +499,14 @@ struct __attribute__((packed)) monitor_report_t {
 #define MONITOR_HAS_TLC (1 << 4)
 // The header and, at their longest, port, TLC page and ID, page, ID, value.
 #define MONITOR_MAX_ITEM_SIZE (1 + 3 + 3 + 3 + 3 + 3 + 5)
+
+#define LOG_TEXT_SIZE 62
+
+struct __attribute__((packed)) log_report_t {
+    uint8_t report_id;
+    uint8_t type;              // LogType
+    char text[LOG_TEXT_SIZE];  // zeros after it if it's shorter
+};
 
 struct __attribute__((packed)) uint16_val_t {
     uint16_t val;

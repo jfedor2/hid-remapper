@@ -14,6 +14,7 @@
 #include "crc.h"
 #include "descriptor_parser.h"
 #include "globals.h"
+#include "message_log.h"
 #include "our_descriptor.h"
 #include "platform.h"
 #include "remapper.h"
@@ -3041,7 +3042,15 @@ void set_monitor_enabled(bool enabled) {
     }
 }
 
+// The port without the interface, as in the list of connected devices.
+static void log_device(const char* what, uint16_t vid, uint16_t pid, uint16_t port) {
+    log_message(LogType::GENERAL, "Device %s: %04x:%04x on port %d.%d.%d", what, vid, pid, port >> 12, (port >> 8) & 0x0F, (port >> 4) & 0x0F);
+}
+
 void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, uint16_t port) {
+    if (device_vid_pid.find(interface >> 8) == device_vid_pid.end()) {
+        log_device("connected", vid, pid, port);
+    }
     interface_ports[interface] = port;
     device_ports[interface >> 8] = port & 0xFFF0;
     device_vid_pid[interface >> 8] = { vid, pid };
@@ -3051,6 +3060,10 @@ void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, u
 }
 
 void device_disconnected_callback(uint8_t dev_addr) {
+    auto search = device_vid_pid.find(dev_addr);
+    if (search != device_vid_pid.end()) {
+        log_device("disconnected", search->second.first, search->second.second, device_ports[dev_addr]);
+    }
     if (our_descriptor->device_disconnected != nullptr) {
         our_descriptor->device_disconnected(dev_addr);
     }
@@ -3063,6 +3076,9 @@ void device_disconnected_callback(uint8_t dev_addr) {
 }
 
 void midi_device_connected(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint16_t port) {
+    if (device_vid_pid.find(dev_addr) == device_vid_pid.end()) {
+        log_device("connected", vid, pid, port);
+    }
     device_ports[dev_addr] = port & 0xFFF0;
     device_vid_pid[dev_addr] = { vid, pid };
     midi_device_disconnected(dev_addr);  // in case we didn't hear about it

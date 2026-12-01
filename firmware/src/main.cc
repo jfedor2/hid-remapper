@@ -32,6 +32,7 @@
 #include "globals.h"
 #include "i2c.h"
 #include "mcp4651.h"
+#include "message_log.h"
 #include "our_descriptor.h"
 #include "our_gpio.h"
 #include "platform.h"
@@ -246,6 +247,9 @@ int main() {
         }
         if (tud_hid_n_ready(0) || tud_suspended()) {
             send_report(do_send_report);
+        }
+        if (tud_hid_n_ready(1)) {
+            send_log_report(do_send_report);
         }
         if (monitor_enabled && tud_hid_n_ready(1)) {
             send_monitor_report(do_send_report);

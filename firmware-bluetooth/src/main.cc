@@ -26,6 +26,7 @@
 #include "config_pb.h"
 #include "descriptor_parser.h"
 #include "globals.h"
+#include "message_log.h"
 #include "our_descriptor.h"
 #include "platform.h"
 #include "remapper.h"
@@ -91,6 +92,12 @@ struct disconnected_type {
     uint8_t conn_idx;
 };
 
+struct pairing_result_type {
+    bt_addr_le_t addr;
+    bool failed;
+    uint8_t reason;
+};
+
 struct set_report_type {
     uint8_t report_id;
     uint8_t interface;
@@ -102,6 +109,7 @@ K_MSGQ_DEFINE(report_q, sizeof(struct report_type), 16, 4);
 K_MSGQ_DEFINE(descriptor_q, sizeof(struct descriptor_type), 2, 4);
 K_MSGQ_DEFINE(hogp_ready_q, sizeof(struct hogp_ready_type), CONFIG_BT_MAX_CONN, 4);
 K_MSGQ_DEFINE(disconnected_q, sizeof(struct disconnected_type), CONFIG_BT_MAX_CONN, 4);
+K_MSGQ_DEFINE(pairing_result_q, sizeof(struct pairing_result_type), 4, 4);
 K_MSGQ_DEFINE(set_report_q, sizeof(struct set_report_type), 8, 4);
 ATOMIC_DEFINE(tick_pending, 1);
 
@@ -273,6 +281,12 @@ static void scan_start_work_fn(struct k_work* work) {
         set_led_mode(peers_only ? LedMode::BLINK : LedMode::ON);
     } else {
         set_led_mode(LedMode::BLINK);
+    }
+
+    static bool pairing_mode = false;
+    if (pairing_mode != !peers_only) {
+        pairing_mode = !peers_only;
+        log_message(LogType::GENERAL, pairing_mode ? "Entered pairing mode" : "Exited pairing mode");
     }
 }
 static K_WORK_DELAYABLE_DEFINE(scan_start_work, scan_start_work_fn);
@@ -800,16 +814,41 @@ static void auth_cancel(struct bt_conn* conn) {
     LOG_WRN("%s", addr);
 }
 
+// These come in on Bluetooth's own thread, which doesn't have the stack for
+// formatting messages, so we log them from the system work queue.
+static void pairing_result_work_fn(struct k_work* work) {
+    struct pairing_result_type item;
+    while (!k_msgq_get(&pairing_result_q, &item, K_NO_WAIT)) {
+        char addr[BT_ADDR_LE_STR_LEN];
+        bt_addr_le_to_str(&item.addr, addr, sizeof(addr));
+        if (item.failed) {
+            log_message(LogType::GENERAL, "Pairing with %s failed (%d)", addr, item.reason);
+        } else {
+            log_message(LogType::GENERAL, "Paired with %s", addr);
+        }
+    }
+}
+static K_WORK_DEFINE(pairing_result_work, pairing_result_work_fn);
+
+static void queue_pairing_result(struct bt_conn* conn, bool failed, uint8_t reason) {
+    struct pairing_result_type item = { .failed = failed, .reason = reason };
+    bt_addr_le_copy(&item.addr, bt_conn_get_dst(conn));
+    CHK(k_msgq_put(&pairing_result_q, &item, K_NO_WAIT));
+    k_work_submit(&pairing_result_work);
+}
+
 static void pairing_complete(struct bt_conn* conn, bool bonded) {
     char addr[BT_ADDR_LE_STR_LEN];
     bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
     LOG_INF("%s, bonded=%d", addr, bonded);
+    queue_pairing_result(conn, false, 0);
 }
 
 static void pairing_failed(struct bt_conn* conn, enum bt_security_err reason) {
     char addr[BT_ADDR_LE_STR_LEN];
     bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
     LOG_ERR("%s, reason %d", addr, reason);
+    queue_pairing_result(conn, true, reason);
 }
 
 static struct bt_conn_auth_cb conn_auth_callbacks = {
@@ -898,6 +937,12 @@ static void input_report_done_cb1(const struct device* dev, const uint8_t* const
     k_sem_give(&usb_sem1);
 }
 
+static atomic_t config_iface_ready = ATOMIC_INIT(0);
+
+static void iface_ready_cb1(const struct device* dev, const bool ready) {
+    atomic_set(&config_iface_ready, ready);
+}
+
 static void sof_cb0(const struct device* dev);
 
 static const struct hid_device_ops ops0 = {
@@ -909,6 +954,7 @@ static const struct hid_device_ops ops0 = {
 };
 
 static const struct hid_device_ops ops1 = {
+    .iface_ready = iface_ready_cb1,
     .get_report = get_report_cb,
     .set_report = set_report_cb,
     .input_report_done = input_report_done_cb1,
@@ -1257,7 +1303,8 @@ int main() {
             }
         }
         if (!k_sem_take(&usb_sem1, K_NO_WAIT)) {
-            if (!send_monitor_report(do_send_report)) {
+            if (!(atomic_get(&config_iface_ready) && send_log_report(do_send_report)) &&
+                !send_monitor_report(do_send_report)) {
                 k_sem_give(&usb_sem1);
             }
         }

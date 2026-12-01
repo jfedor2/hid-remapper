@@ -162,3 +162,7 @@ All of them are varints like in protobuf (7 bits per byte, least significant fir
 Bits 5-7 of the header are 0.
 
 A port path, top-level collection or usage page that's not present is the same as the previous item's. Each report starts with all of them at 0, so a lost report doesn't affect the ones that come after it. A top-level collection of 0 means it's not known. The port path is as in `Mapping.source_port`, 0 for inputs that don't come from a device.
+
+## Log reports
+
+The device sends messages for the user to see as input reports with ID 102 on the config interface, without being asked to. The first byte after the report ID is the message type (0 = general, others may be added), the other 62 are the text in UTF-8, followed by zeros if it's shorter. Messages that don't fit are cut off. Messages sent when nothing is listening are usually lost (a few can arrive when something starts to).

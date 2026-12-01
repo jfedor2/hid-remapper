@@ -54,6 +54,7 @@ target_sources(app PRIVATE
     ${REMAPPER_SRC}/our_descriptor.cc
     ${REMAPPER_SRC}/quirks.cc
     ${REMAPPER_SRC}/remapper.cc
+    ${REMAPPER_SRC}/message_log.cc
     ${REMAPPER_SRC}/ps_auth.cc
     ${CONFIG_PROTO_GEN_DIR}/config.pb.c
     ${NANOPB_PATH}/pb_common.c
