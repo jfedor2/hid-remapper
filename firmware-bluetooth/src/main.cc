@@ -1073,18 +1073,39 @@ static void enable_usb(struct usbd_context* const ctx) {
     }
 }
 
+// VBUS messages come in on the system work queue, but we enable and disable USB
+// from the main thread, so that it never happens in two threads at once. (On the
+// nRF54L, VBUS ready can come while the main thread is still in usbd_enable() at
+// startup, and two of them at the same time crash.)
+enum : int {
+    VBUS_READY_BIT,
+    VBUS_REMOVED_BIT,
+};
+static ATOMIC_DEFINE(vbus_events, 2);
+
 static void usbd_msg_cb(struct usbd_context* const ctx, const struct usbd_msg* msg) {
     switch (msg->type) {
         case USBD_MSG_VBUS_READY:
             LOG_INF("VBUS ready");
-            enable_usb(ctx);
+            atomic_clear_bit(vbus_events, VBUS_REMOVED_BIT);
+            atomic_set_bit(vbus_events, VBUS_READY_BIT);
             break;
         case USBD_MSG_VBUS_REMOVED:
             LOG_INF("VBUS removed");
-            CHK(usbd_disable(ctx));
+            atomic_clear_bit(vbus_events, VBUS_READY_BIT);
+            atomic_set_bit(vbus_events, VBUS_REMOVED_BIT);
             break;
         default:
             break;
+    }
+}
+
+static void handle_vbus_events() {
+    if (atomic_test_and_clear_bit(vbus_events, VBUS_READY_BIT)) {
+        enable_usb(&usbd);
+    }
+    if (atomic_test_and_clear_bit(vbus_events, VBUS_REMOVED_BIT)) {
+        CHK(usbd_disable(&usbd));
     }
 }
 
@@ -1400,6 +1421,8 @@ int main() {
             LOG_HEXDUMP_DBG(incoming_descriptor.data, incoming_descriptor.size, "incoming_descriptor");
             parse_descriptor(incoming_descriptor.vid, incoming_descriptor.pid, incoming_descriptor.data, incoming_descriptor.size, incoming_descriptor.conn_idx << 8, 0);
         }
+
+        handle_vbus_events();
 
         if (resume_pending) {
             resume_pending = false;
