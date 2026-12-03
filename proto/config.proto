@@ -46,6 +46,10 @@ message Config {
     // can convert older configs. Firmware doesn't load a config with a higher
     // version than it knows. Absent = 19, the first.
     optional uint32 config_version = 18;
+
+    // Without the configuration interface after the next restart, unless a mapping
+    // to "unlock config" (0xFFFA0001) brings it back until the next restart.
+    optional bool lock_configuration = 19;
 }
 
 message Mapping {

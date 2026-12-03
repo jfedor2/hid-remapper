@@ -245,6 +245,19 @@
                     </div>
                 </div>
                 <div class="row mt-3">
+                    <div class="col-4 text-end">
+                        <label for="lock_configuration_checkbox" class="col-form-label">Lock configuration</label>
+                    </div>
+                    <div class="col-auto">
+                        <input type="checkbox" id="lock_configuration_checkbox" class="form-check-input align-middle">
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-8 offset-4">
+                        <div id="lock_configuration_warning" class="form-text text-danger d-none">Nothing is mapped to "Unlock config". Once it's locked, the only way to change the configuration will be to erase HID Remapper's flash.</div>
+                    </div>
+                </div>
+                <div class="row mt-3">
                     <p><em>Changes to the emulated device type become active after disconnecting and reconnecting HID Remapper.</em></p>
                     <p><em>Changes to gamepad input normalization are applied after re-plugging the device or HID Remapper.</em></p>
                 </div>

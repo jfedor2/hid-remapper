@@ -166,3 +166,7 @@ A port path, top-level collection or usage page that's not present is the same a
 ## Log reports
 
 The device sends messages for the user to see as input reports with ID 102 on the config interface, without being asked to. The first byte after the report ID is the message type (0 = general, others may be added), the other 62 are the text in UTF-8, followed by zeros if it's shorter. Messages that don't fit are cut off. Messages sent when nothing is listening are usually lost (a few can arrive when something starts to).
+
+## Locked configuration
+
+With `Config.lock_configuration` set, the device starts without the configuration interface: the USB configuration has only the emulated device's interface, and requests to interface 1 are ignored. It takes effect at the next restart. A mapping to "unlock config" (`0xFFFA0001`, in our top-level collection) brings the interface back: when it's triggered and the interface isn't there, the device sets a flag that survives a reboot (a watchdog scratch register on RP2040/RP2350, GPREGRET2 on nRF) and reboots. The flag is cleared at boot, so the interface is only there until the next restart.

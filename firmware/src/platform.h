@@ -5,6 +5,11 @@
 #include <types.h>
 
 void reset_to_bootloader();
+// Reboots with a flag that's still there after the reboot, so that the configuration
+// interface is there even if it's locked. take_unlock_flag() clears it, so it's only
+// there for one boot.
+void reboot_unlocked();
+bool take_unlock_flag();
 void pair_new_device();
 void clear_bonds();
 void flash_b_side();

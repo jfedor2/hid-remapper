@@ -638,6 +638,7 @@ const common_target_usages = {
     "0xfff60003": { 'name': 'Analog 3', 'class': 'other' },
     "0xfff60004": { 'name': 'Analog 4', 'class': 'other' },
     "0xfff60005": { 'name': 'Analog 5', 'class': 'other' },
+    "0xfffa0001": { 'name': 'Unlock config', 'class': 'other' },
 }
 
 // Source usages in a given top-level collection: "0x" + collection + usage, as in
@@ -648,11 +649,11 @@ const MOUSE_TLC = '00010002';
 const GAMEPAD_TLC = '00010005';
 const KEYBOARD_TLC = '00010006';
 const CONSUMER_TLC = '000c0001';
-const REMAPPER_TLC = 'fff00001';  // our own made-up usages (pages 0xfff1 to 0xfff9)
+const REMAPPER_TLC = 'fff00001';  // our own made-up usages (pages 0xfff1 to 0xfffa)
 
 function is_remapper_usage(usage) {
     const page = parseInt(usage.slice(2, 6), 16);
-    return (page >= 0xfff1) && (page <= 0xfff9);
+    return (page >= 0xfff1) && (page <= 0xfffa);
 }
 
 // The top-level collection a target usage (8 hex digits) is in with one of the built-in

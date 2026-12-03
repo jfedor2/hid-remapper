@@ -39,6 +39,10 @@ struct our_descriptor_def_t {
     uint8_t idx;
     const uint8_t* descriptor;
     uint32_t descriptor_length;
+    // For the USB interface. The Bluetooth version always has an OUT endpoint.
+    bool boot_keyboard = false;  // interface protocol
+    bool remote_wakeup = false;
+    bool out_endpoint = false;
     uint16_t vid = 0;
     uint16_t pid = 0;
     device_connected_t device_connected = nullptr;

@@ -86,14 +86,14 @@ class Device:
             for d in hid.enumerate()
             if d["usage_page"] == CONFIG_USAGE_PAGE
             and d["usage"] == CONFIG_USAGE
-            and (name is None or name in (d["product_string"] or ""))
+            and (name is None or name in (d["product_string"] or "") or name == d["serial_number"])
         ]
         if len(devices) == 0:
             raise Exception("No HID Remapper devices found.")
         if len(devices) > 1:
             raise Exception(
-                "More than one HID Remapper device found, pick one with --device: "
-                + ", ".join(repr(d["product_string"]) for d in devices)
+                "More than one HID Remapper device found, pick one with --device (name or serial number): "
+                + ", ".join("%r (%s)" % (d["product_string"], d["serial_number"]) for d in devices)
             )
         self.dev = hid.Device(path=devices[0]["path"])
 
@@ -147,7 +147,7 @@ class Device:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--device", help="pick the device whose product name contains this")
+    parser.add_argument("--device", help="pick the device whose product name contains this, or with this serial number")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info")
     sub.add_parser("get")

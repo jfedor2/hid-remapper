@@ -861,6 +861,9 @@ static struct bt_conn_auth_info_cb conn_auth_info_callbacks = {
 };
 
 static int set_report_cb(const struct device* dev, const uint8_t type, const uint8_t id, const uint16_t len, const uint8_t* const data) {
+    if ((dev == hid_dev1) && !config_interface_enabled) {
+        return -ENOTSUP;
+    }
     LOG_INF("report_id=%d, report_type=%d, len=%d", id, type, len);
     LOG_HEXDUMP_DBG(data, len, "");
 
@@ -891,6 +894,9 @@ static int set_report_cb(const struct device* dev, const uint8_t type, const uin
 }
 
 static int get_report_cb(const struct device* dev, const uint8_t type, const uint8_t id, const uint16_t len, uint8_t* const data) {
+    if ((dev == hid_dev1) && !config_interface_enabled) {
+        return -ENOTSUP;
+    }
     LOG_INF("report_id=%d, report_type=%d, len=%d", id, type, len);
 
     // data is only as big as the host asked for
@@ -1081,7 +1087,7 @@ static void descriptor_init() {
 static bool add_configuration(enum usbd_speed speed, struct usbd_config_node* config) {
     return CHK(usbd_add_configuration(&usbd, speed, config)) &&
            CHK(usbd_register_class(&usbd, "hid_0", speed, 1)) &&
-           CHK(usbd_register_class(&usbd, "hid_1", speed, 1)) &&
+           (!config_interface_enabled || CHK(usbd_register_class(&usbd, "hid_1", speed, 1))) &&
            CHK(usbd_device_set_code_triple(&usbd, speed, 0, 0, 0));
 }
 
@@ -1092,7 +1098,7 @@ static void usb_init() {
     }
 
     if (!CHK(hid_device_register(hid_dev0, our_descriptor->descriptor, our_descriptor->descriptor_length, &ops0)) ||
-        !CHK(hid_device_register(hid_dev1, config_report_descriptor, config_report_descriptor_length, &ops1))) {
+        (config_interface_enabled && !CHK(hid_device_register(hid_dev1, config_report_descriptor, config_report_descriptor_length, &ops1)))) {
         return;
     }
 
@@ -1191,6 +1197,26 @@ void reset_to_bootloader() {
 #else
     LOG_WRN("no UF2 bootloader on this board");
 #endif
+}
+
+// GPREGRET2 survives a reboot, but not a power cycle. (The UF2 bootloader uses
+// GPREGRET1.)
+#define UNLOCK_FLAG_MAGIC 0x4C
+
+void reboot_unlocked() {
+    const uint8_t magic = UNLOCK_FLAG_MAGIC;
+    if (CHK(retained_mem_write(DEVICE_DT_GET(DT_NODELABEL(gpregret2)), 0, &magic, 1))) {
+        sys_reboot(SYS_REBOOT_WARM);
+    }
+}
+
+bool take_unlock_flag() {
+    const struct device* gpregret = DEVICE_DT_GET(DT_NODELABEL(gpregret2));
+    uint8_t value = 0;
+    bool set = CHK(retained_mem_read(gpregret, 0, &value, 1)) && (value == UNLOCK_FLAG_MAGIC);
+    value = 0;
+    CHK(retained_mem_write(gpregret, 0, &value, 1));
+    return set;
 }
 
 void flash_b_side() {

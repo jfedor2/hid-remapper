@@ -30,6 +30,8 @@ uint8_t our_descriptor_number = 0;
 bool ignore_auth_dev_inputs = false;
 uint8_t gpio_output_mode = 0;
 bool normalize_gamepad_inputs = true;
+bool lock_configuration = false;
+bool config_interface_enabled = true;
 
 std::vector<mapping_config_t> config_mappings;
 

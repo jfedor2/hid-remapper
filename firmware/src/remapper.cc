@@ -36,6 +36,9 @@ const uint32_t EXPR_USAGE_PAGE = 0xFFF30000;
 const uint32_t REGISTER_USAGE_PAGE = 0xFFF50000;
 const uint32_t MIDI_USAGE_PAGE = 0xFFF70000;
 const uint32_t ADC_USAGE_PAGE = 0xFFF80000;
+// Targets that make HID Remapper do something.
+const uint32_t ACTION_USAGE_PAGE = 0xFFFA0000;
+const uint16_t UNLOCK_CONFIG_ACTION = 1;
 
 const uint32_t ROLLOVER_USAGE = 0x00070001;
 
@@ -1934,6 +1937,12 @@ void process_mapping() {
                         }
                     }
                 }
+            }
+            if (is_ours(target, rev_map.target_tlc, ACTION_USAGE_PAGE)) {
+                if ((value != rev_map.default_value) && ((target & 0xFFFF) == UNLOCK_CONFIG_ACTION) && !config_interface_enabled) {
+                    reboot_unlocked();
+                }
+                continue;
             }
             // we don't currently have any absolute usages that can be negative
             if ((value < 0) && !register_target) {

@@ -62,6 +62,7 @@ struct staged_config_t {
     bool ignore_auth_dev_inputs = false;
     uint8_t gpio_output_mode = 0;
     bool normalize_gamepad_inputs = true;
+    bool lock_configuration = false;
     std::vector<uint8_t> custom_descriptor;
     uint16_t custom_vendor_id = 0;
     uint16_t custom_product_id = 0;
@@ -333,6 +334,9 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
     if (c.has_normalize_gamepad_inputs) {
         staged.normalize_gamepad_inputs = c.normalize_gamepad_inputs;
     }
+    if (c.has_lock_configuration) {
+        staged.lock_configuration = c.lock_configuration;
+    }
     if (c.has_custom_vendor_id) {
         if (c.custom_vendor_id > 0xFFFF) {
             return ApplyConfigResult::INVALID;
@@ -403,6 +407,8 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     ignore_auth_dev_inputs = staged.ignore_auth_dev_inputs;
     gpio_output_mode = staged.gpio_output_mode;
     normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
+    // Takes effect after a restart (see config_pb_init()).
+    lock_configuration = staged.lock_configuration;
     custom_descriptor.swap(staged.custom_descriptor);
     custom_vendor_id = staged.custom_vendor_id;
     custom_product_id = staged.custom_product_id;
@@ -692,6 +698,8 @@ static void fill_config_message(hid_remapper_Config* c) {
     c->gpio_output_mode = gpio_output_mode;
     c->has_normalize_gamepad_inputs = true;
     c->normalize_gamepad_inputs = normalize_gamepad_inputs;
+    c->has_lock_configuration = true;
+    c->lock_configuration = lock_configuration;
     c->custom_descriptor.funcs.encode = encode_custom_descriptor;
     if (custom_vendor_id != 0) {
         c->has_custom_vendor_id = true;
@@ -766,7 +774,7 @@ PersistConfigReturnCode persist_config_pb() {
     return ret;
 }
 
-void config_pb_init(const uint8_t* legacy_config) {
+static void load_config_at_boot(const uint8_t* legacy_config) {
     slots.init();
 
     if (slots.has_persisted()) {
@@ -785,4 +793,10 @@ void config_pb_init(const uint8_t* legacy_config) {
             printf("config: writing imported config failed (%d)\n", (int) ret);
         }
     }
+}
+
+void config_pb_init(const uint8_t* legacy_config) {
+    load_config_at_boot(legacy_config);
+    bool unlocked = take_unlock_flag();
+    config_interface_enabled = !lock_configuration || unlocked;
 }

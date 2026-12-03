@@ -16,3 +16,12 @@
 		};
 	};
 };
+
+/* For the unlock flag (see reboot_unlocked()). */
+&power {
+	status = "okay";
+};
+
+&gpregret2 {
+	status = "okay";
+};

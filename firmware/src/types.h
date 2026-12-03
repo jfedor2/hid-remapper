@@ -49,8 +49,8 @@ enum class ConfigCommand : int8_t {
 uint8_t intern_tlc(uint32_t tlc_usage);
 uint32_t tlc_usage(uint8_t tlc);
 
-// Our own made-up usages (pages 0xFFF1 to 0xFFF9: layers, macros, expressions, GPIO
-// pins, registers, digipots, MIDI, ADC inputs, D-pad directions) are in a top-level
+// Our own made-up usages (pages 0xFFF1 to 0xFFFA: layers, macros, expressions, GPIO
+// pins, registers, digipots, MIDI, ADC inputs, D-pad directions, actions) are in a top-level
 // collection of our own, which is always number 1. A source or target that doesn't say
 // which collection one of those is in means ours. That includes the D-pad directions we
 // make from devices' hat switches, whatever collection the hat switch is in.
@@ -58,7 +58,7 @@ uint32_t tlc_usage(uint8_t tlc);
 #define REMAPPER_TLC 1
 
 inline bool is_remapper_usage(uint32_t usage) {
-    return (usage >= 0xFFF10000) && (usage < 0xFFFA0000);
+    return (usage >= 0xFFF10000) && (usage < 0xFFFB0000);
 }
 
 inline uint8_t canonical_tlc(uint32_t usage, uint8_t tlc) {

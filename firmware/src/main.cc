@@ -11,6 +11,7 @@
 #endif
 #include <hardware/flash.h>
 #include <hardware/gpio.h>
+#include <hardware/watchdog.h>
 #include <pico/bootrom.h>
 #include <pico/mutex.h>
 #include <pico/platform.h>
@@ -123,6 +124,21 @@ bool read_adc() {
 
 void reset_to_bootloader() {
     reset_usb_boot(0, 0);
+}
+
+// Watchdog scratch registers survive a reboot, but not a power cycle. The SDK
+// uses 4 to 7.
+#define UNLOCK_FLAG_MAGIC 0x4C4F434B
+
+void reboot_unlocked() {
+    watchdog_hw->scratch[0] = UNLOCK_FLAG_MAGIC;
+    watchdog_reboot(0, 0, 0);
+}
+
+bool take_unlock_flag() {
+    bool set = (watchdog_hw->scratch[0] == UNLOCK_FLAG_MAGIC);
+    watchdog_hw->scratch[0] = 0;
+    return set;
 }
 
 void pair_new_device() {

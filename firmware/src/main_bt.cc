@@ -111,6 +111,21 @@ void reset_to_bootloader() {
     reset_usb_boot(0, 0);
 }
 
+// Watchdog scratch registers survive a reboot, but not a power cycle. The SDK
+// uses 4 to 7.
+#define UNLOCK_FLAG_MAGIC 0x4C4F434B
+
+void reboot_unlocked() {
+    watchdog_hw->scratch[0] = UNLOCK_FLAG_MAGIC;
+    watchdog_reboot(0, 0, 0);
+}
+
+bool take_unlock_flag() {
+    bool set = (watchdog_hw->scratch[0] == UNLOCK_FLAG_MAGIC);
+    watchdog_hw->scratch[0] = 0;
+    return set;
+}
+
 void flash_b_side() {
 }
 

@@ -51,6 +51,7 @@ const MACRO_USAGE_PAGE = 0xFFF20000;
 const LAYERS_USAGE_PAGE = 0xFFF10000;
 const EXPR_USAGE_PAGE = 0xFFF30000;
 const REGISTER_USAGE_PAGE = 0xFFF50000;
+const UNLOCK_CONFIG_USAGE = 0xFFFA0001;
 const MIDI_USAGE_PAGE = 0xFFF70000;
 const BUTTON_USAGE_PAGE = 0x00090000;
 
@@ -148,6 +149,7 @@ let config = {
     'gpio_output_mode': 0,
     'input_labels': 0,
     'normalize_gamepad_inputs': true,
+    'lock_configuration': false,
     'custom_descriptor': '',
     'custom_vendor_id': '0x0000',
     'custom_product_id': '0x0000',
@@ -216,6 +218,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("input_labels_dropdown").addEventListener("change", input_labels_onchange("input_labels_dropdown"));
     document.getElementById("ignore_auth_dev_inputs_checkbox").addEventListener("change", ignore_auth_dev_inputs_onchange);
     document.getElementById("normalize_gamepad_inputs_checkbox").addEventListener("change", normalize_gamepad_inputs_onchange);
+    document.getElementById("lock_configuration_checkbox").addEventListener("change", lock_configuration_onchange);
 
     document.getElementById("nav-actions-tab").addEventListener("shown.bs.tab", scroll_log_to_bottom);
     document.getElementById("nav-monitor-tab").addEventListener("shown.bs.tab", monitor_tab_shown);
@@ -486,6 +489,7 @@ function config_from_pb(c, pb) {
         'gpio_output_mode': optional_field(c, 'gpio_output_mode', 0),
         'input_labels': config['input_labels'],  // a UI setting, not stored on the device
         'normalize_gamepad_inputs': optional_field(c, 'normalize_gamepad_inputs', true),
+        'lock_configuration': optional_field(c, 'lock_configuration', false),
         'custom_descriptor': format_descriptor(c.custom_descriptor),
         'custom_vendor_id': hex(optional_field(c, 'custom_vendor_id', 0), 4),
         'custom_product_id': hex(optional_field(c, 'custom_product_id', 0), 4),
@@ -610,6 +614,7 @@ function config_to_pb(cfg) {
         'ignore_auth_dev_inputs': cfg['ignore_auth_dev_inputs'],
         'gpio_output_mode': cfg['gpio_output_mode'],
         'normalize_gamepad_inputs': cfg['normalize_gamepad_inputs'],
+        'lock_configuration': cfg['lock_configuration'] ?? false,
         'custom_descriptor': Uint8Array.from(parse_descriptor_text(cfg['custom_descriptor'] ?? '')),
         'custom_vendor_id': parseInt(cfg['custom_vendor_id'] ?? '0', 16),
         'custom_product_id': parseInt(cfg['custom_product_id'] ?? '0', 16),
@@ -658,6 +663,8 @@ function set_config_ui_state() {
     document.getElementById('gpio_output_mode_dropdown').value = config['gpio_output_mode'];
     document.getElementById('input_labels_dropdown').value = config['input_labels'];
     document.getElementById('normalize_gamepad_inputs_checkbox').checked = config['normalize_gamepad_inputs'];
+    document.getElementById('lock_configuration_checkbox').checked = config['lock_configuration'] ?? false;
+    update_lock_configuration_warning();
     document.getElementById('custom_descriptor_settings').classList.toggle('d-none', config['our_descriptor_number'] != CUSTOM_DESCRIPTOR_NUMBER);
     document.getElementById('custom_descriptor_input').value = config['custom_descriptor'] ?? '';
     document.getElementById('custom_vendor_id_input').value = config['custom_vendor_id'] ?? '0x0000';
@@ -1272,6 +1279,7 @@ function delete_mapping(mapping, element) {
         config['mappings'] = config['mappings'].filter(x => x !== mapping);
         document.getElementById("mappings").removeChild(element);
         update_port_badges();
+        update_lock_configuration_warning();
     };
 }
 
@@ -1387,6 +1395,7 @@ function show_usage_modal(mapping_, source_or_target, element_) {
                 }
 
                 if (source_or_target == "target") {
+                    update_lock_configuration_warning();
                     set_forced_layers(mapping, element.closest(".mapping_container"));
                 }
 
@@ -1782,6 +1791,17 @@ function gpio_output_mode_onchange() {
 
 function ignore_auth_dev_inputs_onchange() {
     config['ignore_auth_dev_inputs'] = document.getElementById("ignore_auth_dev_inputs_checkbox").checked;
+}
+
+function lock_configuration_onchange() {
+    config['lock_configuration'] = document.getElementById("lock_configuration_checkbox").checked;
+    update_lock_configuration_warning();
+}
+
+// With the configuration locked and no mapping to unlock it, it can't be changed again.
+function update_lock_configuration_warning() {
+    const can_unlock = config['mappings'].some((mapping) => split_usage(mapping['target_usage']).usage == UNLOCK_CONFIG_USAGE);
+    document.getElementById('lock_configuration_warning').classList.toggle('d-none', !config['lock_configuration'] || can_unlock);
 }
 
 function normalize_gamepad_inputs_onchange() {
