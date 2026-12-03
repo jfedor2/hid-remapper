@@ -39,6 +39,11 @@ const uint32_t ADC_USAGE_PAGE = 0xFFF80000;
 // Targets that make HID Remapper do something.
 const uint32_t ACTION_USAGE_PAGE = 0xFFFA0000;
 const uint16_t UNLOCK_CONFIG_ACTION = 1;
+const uint16_t RESET_ACTION = 2;
+
+// Resetting only happens when what triggers it was seen released since we started,
+// so that holding it doesn't make us reset again and again.
+static bool reset_armed = false;
 
 const uint32_t ROLLOVER_USAGE = 0x00070001;
 
@@ -1939,8 +1944,19 @@ void process_mapping() {
                 }
             }
             if (is_ours(target, rev_map.target_tlc, ACTION_USAGE_PAGE)) {
-                if ((value != rev_map.default_value) && ((target & 0xFFFF) == UNLOCK_CONFIG_ACTION) && !config_interface_enabled) {
-                    reboot_unlocked();
+                bool active = (value != rev_map.default_value);
+                switch (target & 0xFFFF) {
+                    case UNLOCK_CONFIG_ACTION:
+                        if (active && !config_interface_enabled) {
+                            reboot_unlocked();
+                        }
+                        break;
+                    case RESET_ACTION:
+                        if (active && reset_armed) {
+                            reset_device();
+                        }
+                        reset_armed = !active;
+                        break;
                 }
                 continue;
             }

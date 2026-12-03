@@ -1199,6 +1199,10 @@ void reset_to_bootloader() {
 #endif
 }
 
+void reset_device() {
+    sys_reboot(SYS_REBOOT_COLD);
+}
+
 // GPREGRET2 survives a reboot, but not a power cycle. (The UF2 bootloader uses
 // GPREGRET1.)
 #define UNLOCK_FLAG_MAGIC 0x4C

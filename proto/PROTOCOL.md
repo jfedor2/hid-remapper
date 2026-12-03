@@ -170,3 +170,7 @@ The device sends messages for the user to see as input reports with ID 102 on th
 ## Locked configuration
 
 With `Config.lock_configuration` set, the device starts without the configuration interface: the USB configuration has only the emulated device's interface, and requests to interface 1 are ignored. It takes effect at the next restart. A mapping to "unlock config" (`0xFFFA0001`, in our top-level collection) brings the interface back: when it's triggered and the interface isn't there, the device sets a flag that survives a reboot (a watchdog scratch register on RP2040/RP2350, GPREGRET2 on nRF) and reboots. The flag is cleared at boot, so the interface is only there until the next restart.
+
+## Actions
+
+Targets on page `0xFFFA`, in our top-level collection, make HID Remapper do something when a mapping to them is triggered: `1` unlocks the configuration (see above), `2` resets HID Remapper. Resetting needs what triggers it to have been released at some point since HID Remapper started, so that holding it doesn't reset it over and over.

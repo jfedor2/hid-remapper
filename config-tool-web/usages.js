@@ -639,6 +639,7 @@ const common_target_usages = {
     "0xfff60004": { 'name': 'Analog 4', 'class': 'other' },
     "0xfff60005": { 'name': 'Analog 5', 'class': 'other' },
     "0xfffa0001": { 'name': 'Unlock config', 'class': 'other' },
+    "0xfffa0002": { 'name': 'Reset Remapper', 'class': 'other' },
 }
 
 // Source usages in a given top-level collection: "0x" + collection + usage, as in
