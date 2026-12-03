@@ -1,0 +1,22 @@
+name: build-wipe-config
+on:
+  push:
+    paths:
+      - 'firmware/make_wipe_config.py'
+  workflow_call:
+defaults:
+  run:
+    shell: bash --noprofile --norc -x -e -o pipefail {0}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Make wipe_config.uf2
+        run: |
+          mkdir artifacts
+          python3 firmware/make_wipe_config.py artifacts/wipe_config.uf2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: artifact-wipe-config
+          path: artifacts/*

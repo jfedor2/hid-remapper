@@ -7,8 +7,10 @@ jobs:
     uses: ./.github/workflows/build-nrf.yml
   build-rp2040:
     uses: ./.github/workflows/build-rp2040.yml
+  build-wipe-config:
+    uses: ./.github/workflows/build-wipe-config.yml
   create-release:
-    needs: [ build-nrf, build-rp2040 ]
+    needs: [ build-nrf, build-rp2040, build-wipe-config ]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
