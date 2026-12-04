@@ -777,6 +777,17 @@ static inline bool pressed(const input_list_t* list) {
     return (mapping_value(list) != 0) && (mapping_value(list, PREV_STATE_OFFSET) == 0);
 }
 
+// Whether a mapping's source triggers a macro. Like with a button target, a relative
+// input does when it moves in the direction the scaling's sign says.
+static inline bool macro_source_active(const map_source_t& map_source, uint32_t prev = 0) {
+    int32_t value = mapping_value(map_source.input, prev);
+    return map_source.is_relative ? ((int64_t) value * map_source.scaling > 0) : (value != 0);
+}
+
+static inline bool macro_source_pressed(const map_source_t& map_source) {
+    return macro_source_active(map_source) && !macro_source_active(map_source, PREV_STATE_OFFSET);
+}
+
 // Our usage definition for a usage in a top-level collection, or NULL.
 static const usage_def_t* find_our_usage(uint8_t tlc, uint32_t usage) {
     auto search = our_usages_flat.find(our_usage_key(tlc, usage));
@@ -1723,7 +1734,7 @@ void process_mapping() {
             if (!(layer_state_mask & map_source.layer_mask)) {
                 continue;
             }
-            if (macro.repeating ? (queue_repeating && (mapping_value(map_source.input) != 0)) : pressed(map_source.input)) {
+            if (macro.repeating ? (queue_repeating && macro_source_active(map_source)) : macro_source_pressed(map_source)) {
                 my_mutex_enter(MutexId::MACROS);
                 for (auto const& usages : macro.entries) {
                     macro_queue.push((macro_entry_t){ duration_left : macro.entry_duration, items : usages });
@@ -2737,7 +2748,7 @@ void update_their_descriptor_derivates() {
         rlencode(ranges, their_usages_rle, tlc);
     }
 
-    for (auto& rev_map : reverse_mapping) {
+    auto set_source_kinds = [&list_kind](reverse_mapping_t& rev_map) {
         for (auto& map_source : rev_map.sources) {
             if (map_source.sticky || map_source.tap || map_source.hold) {
                 // the states these read are on/off
@@ -2754,6 +2765,14 @@ void update_their_descriptor_derivates() {
                                        !((map_source.usage >= 0x00010030) && (map_source.usage <= 0x00010039))) ||
                                    ((map_source.usage & 0xFFFF0000) == GPIO_USAGE_PAGE);
         }
+    };
+
+    for (auto& rev_map : reverse_mapping_macros) {
+        set_source_kinds(rev_map);
+    }
+
+    for (auto& rev_map : reverse_mapping) {
+        set_source_kinds(rev_map);
         if (is_ours(rev_map.target, rev_map.target_tlc, REGISTER_USAGE_PAGE)) {
             rev_map.default_value = register_default_value(rev_map);
         }
