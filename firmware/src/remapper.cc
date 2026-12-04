@@ -2180,6 +2180,30 @@ static int32_t input_neutral(uint32_t usage, const usage_def_t& usage_def, bool 
 }
 
 
+// A register has no value at rest of its own. If everything that feeds it agrees on
+// one (several devices' sticks, say), it's that, so that they add up around it like
+// they would if a single mapping read them all. Otherwise it's 0.
+static uint8_t register_default_value(const reverse_mapping_t& rev_map) {
+    int32_t agreed = 0;
+    bool first = true;
+    for (auto const& map_source : rev_map.sources) {
+        int32_t neutral = 0;
+        if (!map_source.is_binary && !map_source.is_relative) {
+            neutral = map_source.input->neutral;
+            if (map_source.value_x1000) {
+                neutral /= 1000;
+            }
+        }
+        if (first) {
+            agreed = neutral;
+            first = false;
+        } else if (neutral != agreed) {
+            return 0;
+        }
+    }
+    return ((agreed >= 0) && (agreed <= 255)) ? agreed : 0;
+}
+
 // Gives each device interface a state for every input of theirs that something reads
 // and adds it to the lists of everything that reads it. Called when devices are
 // plugged in or unplugged and when the config changes.
@@ -2490,6 +2514,9 @@ void update_their_descriptor_derivates() {
                                        (map_source.usage != H_SCROLL_USAGE) &&
                                        !((map_source.usage >= 0x00010030) && (map_source.usage <= 0x00010039))) ||
                                    ((map_source.usage & 0xFFFF0000) == GPIO_USAGE_PAGE);
+        }
+        if (is_ours(rev_map.target, rev_map.target_tlc, REGISTER_USAGE_PAGE)) {
+            rev_map.default_value = register_default_value(rev_map);
         }
         auto search = their_out_usages_flat.find(rev_map.target);
         if (search != their_out_usages_flat.end()) {
