@@ -88,6 +88,11 @@ bool serial_callback(const uint8_t* data, uint16_t len) {
 
 void extra_init() {
     serial_init();
+    // If only A restarted (a reset mapping, a reboot command, new A firmware), B still has
+    // its devices mounted and won't tell us about them again. Restarting B makes it start
+    // over: it asks for B_INIT and sends DEVICE_CONNECTED for everything it finds.
+    restart_t msg;
+    serial_write((uint8_t*) &msg, sizeof(msg));
 }
 
 uint32_t get_gpio_valid_pins_mask() {
