@@ -32,6 +32,8 @@ const MAX_MACRO_ENTRY_DURATION = 65535;
 const DEFAULT_MACRO_VALUE = 1;
 const MAX_MACRO_VALUE = 0x7FFFFF;
 const CUSTOM_DESCRIPTOR_NUMBER = 6;
+const BOOT_PROTOCOL_KEYBOARD = 1;  // Config.boot_protocol
+const BOOT_PROTOCOL_NONE = 0;
 const CUSTOM_DESCRIPTOR_MAX_SIZE = 1024;
 const STATUS_DECODE_ERROR = 6;
 
@@ -145,6 +147,7 @@ let config = {
     'gpio_debounce_time_ms': DEFAULT_GPIO_DEBOUNCE_TIME,
     'interval_override': 0,
     'our_descriptor_number': 0,
+    'boot_protocol': BOOT_PROTOCOL_KEYBOARD,
     'ignore_auth_dev_inputs': false,
     'gpio_output_mode': 0,
     'input_labels': 0,
@@ -211,6 +214,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     document.getElementById("interval_override_dropdown").addEventListener("change", interval_override_onchange);
     document.getElementById("our_descriptor_number_dropdown").addEventListener("change", our_descriptor_number_onchange);
+    document.getElementById("boot_protocol_dropdown").addEventListener("change", boot_protocol_onchange);
     document.getElementById("custom_descriptor_input").addEventListener("input", custom_descriptor_oninput);
     document.getElementById("custom_vendor_id_input").addEventListener("change", custom_id_onchange('custom_vendor_id'));
     document.getElementById("custom_product_id_input").addEventListener("change", custom_id_onchange('custom_product_id'));
@@ -485,6 +489,7 @@ function config_from_pb(c, pb) {
         'gpio_debounce_time_ms': optional_field(c, 'gpio_debounce_time_ms', DEFAULT_GPIO_DEBOUNCE_TIME),
         'interval_override': optional_field(c, 'interval_override', 0),
         'our_descriptor_number': optional_field(c, 'our_descriptor_number', 0),
+        'boot_protocol': optional_field(c, 'boot_protocol', BOOT_PROTOCOL_KEYBOARD),
         'ignore_auth_dev_inputs': optional_field(c, 'ignore_auth_dev_inputs', false),
         'gpio_output_mode': optional_field(c, 'gpio_output_mode', 0),
         'input_labels': config['input_labels'],  // a UI setting, not stored on the device
@@ -611,6 +616,7 @@ function config_to_pb(cfg) {
         'gpio_debounce_time_ms': cfg['gpio_debounce_time_ms'],
         'interval_override': cfg['interval_override'],
         'our_descriptor_number': cfg['our_descriptor_number'],
+        'boot_protocol': cfg['boot_protocol'],
         'ignore_auth_dev_inputs': cfg['ignore_auth_dev_inputs'],
         'gpio_output_mode': cfg['gpio_output_mode'],
         'normalize_gamepad_inputs': cfg['normalize_gamepad_inputs'],
@@ -659,6 +665,7 @@ function set_config_ui_state() {
     }
     document.getElementById('interval_override_dropdown').value = config['interval_override'];
     document.getElementById('our_descriptor_number_dropdown').value = config['our_descriptor_number'];
+    document.getElementById('boot_protocol_dropdown').value = config['boot_protocol'];
     document.getElementById('ignore_auth_dev_inputs_checkbox').checked = config['ignore_auth_dev_inputs'];
     document.getElementById('gpio_output_mode_dropdown').value = config['gpio_output_mode'];
     document.getElementById('input_labels_dropdown').value = config['input_labels'];
@@ -903,6 +910,8 @@ function set_ui_state() {
         config['normalize_gamepad_inputs'] = false;
     }
     if (config['version'] < 19) {
+        // There was no setting, the mouse and keyboard device types were boot keyboards.
+        config['boot_protocol'] = default_boot_protocol(config['our_descriptor_number']);
         // Ports were a hub port number: a first level hub port on root port 1.
         for (const mapping of config['mappings']) {
             for (const field of ['source_port', 'target_port']) {
@@ -1782,7 +1791,17 @@ function interval_override_onchange() {
 
 function our_descriptor_number_onchange() {
     config['our_descriptor_number'] = parseInt(document.getElementById("our_descriptor_number_dropdown").value, 10);
+    config['boot_protocol'] = default_boot_protocol(config['our_descriptor_number']);
     set_ui_state();
+}
+
+// The mouse and keyboard device types are boot keyboards unless the user says otherwise.
+function default_boot_protocol(our_descriptor_number) {
+    return (our_descriptor_number <= 1) ? BOOT_PROTOCOL_KEYBOARD : BOOT_PROTOCOL_NONE;
+}
+
+function boot_protocol_onchange() {
+    config['boot_protocol'] = parseInt(document.getElementById("boot_protocol_dropdown").value, 10);
 }
 
 function gpio_output_mode_onchange() {

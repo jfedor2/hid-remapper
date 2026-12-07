@@ -27,6 +27,7 @@ uint32_t partial_scroll_timeout = 1000000;
 uint32_t tap_hold_threshold = 200000;
 uint64_t gpio_debounce_time = 5000;
 uint8_t our_descriptor_number = 0;
+uint8_t boot_protocol = BOOT_PROTOCOL_KEYBOARD;
 bool ignore_auth_dev_inputs = false;
 uint8_t gpio_output_mode = 0;
 bool normalize_gamepad_inputs = true;
@@ -44,6 +45,7 @@ std::vector<std::vector<expr_elem_t>> expressions;
 bool monitor_enabled = false;
 
 const our_descriptor_def_t* our_descriptor;
+uint8_t our_boot_protocol = BOOT_PROTOCOL_NONE;
 
 uint8_t gpio_out_state[4] = { 0 };
 uint16_t digipot_state[NDIGIPOTS] = { 0 };
@@ -54,7 +56,7 @@ std::vector<uint8_t> custom_descriptor;
 uint16_t custom_vendor_id = 0;
 uint16_t custom_product_id = 0;
 
-bool boot_protocol_keyboard = false;
+bool boot_protocol_active = false;
 bool boot_protocol_updated = false;
 
 static uint32_t tlc_usages[MAX_TLCS] = { 0, REMAPPER_TLC_USAGE };  // [0] is "unknown"

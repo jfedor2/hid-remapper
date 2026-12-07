@@ -50,6 +50,12 @@ message Config {
     // Without the configuration interface after the next restart, unless a mapping
     // to "unlock config" (0xFFFA0001) brings it back until the next restart.
     optional bool lock_configuration = 19;
+
+    // The USB interface's protocol, the HID one: 0 = none, 1 = boot keyboard, 2 = boot
+    // mouse. A host that switches to the boot protocol (a BIOS, say) gets the boot
+    // keyboard's or boot mouse's reports, from the same mappings. Takes effect after a
+    // reboot, like our_descriptor_number. Absent = boot keyboard.
+    optional uint32 boot_protocol = 20;
 }
 
 message Mapping {

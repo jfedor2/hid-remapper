@@ -2097,7 +2097,12 @@ void process_mapping() {
         int32_t truncated = accumulated_val / 1000;
         accumulated_val -= truncated * 1000;
         if (truncated != 0) {
-            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, existing_val + truncated);
+            int32_t new_val = existing_val + truncated;
+            // More than fits (the boot mouse's X and Y are 8 bits) is lost rather than wrapping around.
+            if (our_usage.logical_minimum < our_usage.logical_maximum) {
+                new_val = std::clamp(new_val, our_usage.logical_minimum, our_usage.logical_maximum);
+            }
+            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, new_val);
         }
     }
 
@@ -2980,13 +2985,22 @@ void parse_our_descriptor() {
     }
     std::vector<our_report_t>().swap(our_reports);
 
+    // In the boot protocol, the reports are the boot keyboard's or the boot mouse's.
+    const uint8_t* descriptor = our_descriptor->descriptor;
+    uint32_t descriptor_length = our_descriptor->descriptor_length;
+    if (boot_protocol_active && (our_boot_protocol == BOOT_PROTOCOL_KEYBOARD)) {
+        descriptor = boot_kb_report_descriptor;
+        descriptor_length = boot_kb_report_descriptor_length;
+    } else if (boot_protocol_active && (our_boot_protocol == BOOT_PROTOCOL_MOUSE)) {
+        descriptor = boot_mouse_report_descriptor;
+        descriptor_length = boot_mouse_report_descriptor_length;
+    }
     auto report_sizes_map = parse_descriptor(
         our_usages,
         their_usages[OUR_OUT_INTERFACE],
         our_feature_usages,
         has_report_id_theirs[OUR_OUT_INTERFACE],
-        boot_protocol_keyboard ? boot_kb_report_descriptor : our_descriptor->descriptor,
-        boot_protocol_keyboard ? boot_kb_report_descriptor_length : our_descriptor->descriptor_length);
+        descriptor, descriptor_length);
 
     our_reports.reserve(report_sizes_map[ReportType::INPUT].size());
     for (auto const& [report_id, size] : report_sizes_map[ReportType::INPUT]) {

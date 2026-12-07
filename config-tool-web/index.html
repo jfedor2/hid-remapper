@@ -208,6 +208,18 @@
                 </div>
                 <div class="row mt-3">
                     <div class="col-4 text-end">
+                        <label for="boot_protocol_dropdown" class="col-form-label">Boot protocol</label>
+                    </div>
+                    <div class="col-auto">
+                        <select class="form-select" id="boot_protocol_dropdown">
+                            <option value="1">Keyboard</option>
+                            <option value="2">Mouse</option>
+                            <option value="0">None</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="row mt-3">
+                    <div class="col-4 text-end">
                         <label for="input_labels_dropdown" class="col-form-label">Input labels</label>
                     </div>
                     <div class="col-auto">
@@ -258,7 +270,7 @@
                     </div>
                 </div>
                 <div class="row mt-3">
-                    <p><em>Changes to the emulated device type become active after disconnecting and reconnecting HID Remapper.</em></p>
+                    <p><em>Changes to the emulated device type and boot protocol become active after disconnecting and reconnecting HID Remapper.</em></p>
                     <p><em>Changes to gamepad input normalization are applied after re-plugging the device or HID Remapper.</em></p>
                 </div>
 

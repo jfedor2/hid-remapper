@@ -59,6 +59,7 @@ struct staged_config_t {
     uint64_t gpio_debounce_time = 5000;
     uint8_t interval_override = 0;
     uint8_t our_descriptor_number = 0;
+    uint8_t boot_protocol = BOOT_PROTOCOL_KEYBOARD;
     bool ignore_auth_dev_inputs = false;
     uint8_t gpio_output_mode = 0;
     bool normalize_gamepad_inputs = true;
@@ -325,6 +326,12 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
         // than rejecting the whole config.
         staged.our_descriptor_number = (c.our_descriptor_number < NOUR_DESCRIPTORS) ? c.our_descriptor_number : 0;
     }
+    if (c.has_boot_protocol) {
+        if (c.boot_protocol > BOOT_PROTOCOL_MOUSE) {
+            return ApplyConfigResult::INVALID;
+        }
+        staged.boot_protocol = c.boot_protocol;
+    }
     if (c.has_ignore_auth_dev_inputs) {
         staged.ignore_auth_dev_inputs = c.ignore_auth_dev_inputs;
     }
@@ -404,6 +411,7 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     }
     // Like the legacy config, a descriptor change takes effect after a reboot.
     our_descriptor_number = staged.our_descriptor_number;
+    boot_protocol = staged.boot_protocol;
     ignore_auth_dev_inputs = staged.ignore_auth_dev_inputs;
     gpio_output_mode = staged.gpio_output_mode;
     normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
@@ -692,6 +700,8 @@ static void fill_config_message(hid_remapper_Config* c) {
     c->interval_override = interval_override;
     c->has_our_descriptor_number = true;
     c->our_descriptor_number = our_descriptor_number;
+    c->has_boot_protocol = true;
+    c->boot_protocol = boot_protocol;
     c->has_ignore_auth_dev_inputs = true;
     c->ignore_auth_dev_inputs = ignore_auth_dev_inputs;
     c->has_gpio_output_mode = true;
@@ -788,6 +798,8 @@ static void load_config_at_boot(const uint8_t* legacy_config) {
 
     if ((legacy_config != nullptr) && load_config(legacy_config)) {
         printf("config: importing legacy config\n");
+        // Before the setting, the mouse and keyboard device types were boot keyboards.
+        boot_protocol = (our_descriptor_number <= 1) ? BOOT_PROTOCOL_KEYBOARD : BOOT_PROTOCOL_NONE;
         PersistConfigReturnCode ret = persist_config_pb();
         if (ret != PersistConfigReturnCode::SUCCESS) {
             printf("config: writing imported config failed (%d)\n", (int) ret);

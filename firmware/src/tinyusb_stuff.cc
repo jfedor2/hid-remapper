@@ -89,7 +89,7 @@ uint8_t const* tud_descriptor_device_cb() {
 // Application return pointer to descriptor
 // Descriptor contents must exist long enough for transfer to complete
 uint8_t const* tud_descriptor_configuration_cb(uint8_t index) {
-    return usb_config_descriptor(our_descriptor, config_interface_enabled);
+    return usb_config_descriptor(our_descriptor, our_boot_protocol, config_interface_enabled);
 }
 
 // Invoked when received GET HID REPORT DESCRIPTOR
@@ -180,7 +180,7 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t rep
 
 void tud_hid_set_protocol_cb(uint8_t instance, uint8_t protocol) {
     printf("tud_hid_set_protocol_cb %d %d\n", instance, protocol);
-    boot_protocol_keyboard = (protocol == HID_PROTOCOL_BOOT);
+    boot_protocol_active = (protocol == HID_PROTOCOL_BOOT) && (our_boot_protocol != BOOT_PROTOCOL_NONE);
     boot_protocol_updated = true;
 }
 
@@ -189,8 +189,8 @@ void tud_mount_cb() {
     // again each time we get configured.
     tud_sof_cb_enable(true);
     reset_resolution_multiplier();
-    if (boot_protocol_keyboard) {
-        boot_protocol_keyboard = false;
+    if (boot_protocol_active) {
+        boot_protocol_active = false;
         boot_protocol_updated = true;
     }
 }

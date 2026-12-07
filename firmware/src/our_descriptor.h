@@ -35,12 +35,20 @@ typedef int32_t (*default_value_t)(uint32_t usage);
 typedef void (*sanitize_report_t)(uint8_t report_id, uint8_t* buffer, uint16_t len);
 typedef bool (*should_cause_wakeup_t)(uint8_t report_id, const uint8_t* buffer, uint16_t len);
 
+// Config.boot_protocol, the USB HID interface protocol: whether the interface is a boot
+// keyboard or a boot mouse. If the host switches to the boot protocol, the reports are
+// the ones in boot_kb_report_descriptor or boot_mouse_report_descriptor.
+enum BootProtocol : uint8_t {
+    BOOT_PROTOCOL_NONE = 0,
+    BOOT_PROTOCOL_KEYBOARD = 1,
+    BOOT_PROTOCOL_MOUSE = 2,
+};
+
 struct our_descriptor_def_t {
     uint8_t idx;
     const uint8_t* descriptor;
     uint32_t descriptor_length;
     // For the USB interface. The Bluetooth version always has an OUT endpoint.
-    bool boot_keyboard = false;  // interface protocol
     bool remote_wakeup = false;
     bool out_endpoint = false;
     uint16_t vid = 0;
@@ -85,5 +93,7 @@ extern const uint32_t config_report_descriptor_length;
 
 extern const uint8_t boot_kb_report_descriptor[];
 extern const uint32_t boot_kb_report_descriptor_length;
+extern const uint8_t boot_mouse_report_descriptor[];
+extern const uint32_t boot_mouse_report_descriptor_length;
 
 #endif

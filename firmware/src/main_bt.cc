@@ -1018,6 +1018,7 @@ int main() {
         our_descriptor_number = 0;
     }
     our_descriptor = get_our_descriptor(our_descriptor_number);
+    our_boot_protocol = boot_protocol;
     parse_our_descriptor();
     set_mapping_from_config();
 

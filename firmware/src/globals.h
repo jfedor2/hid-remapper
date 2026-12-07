@@ -34,6 +34,7 @@ extern uint32_t partial_scroll_timeout;
 extern uint32_t tap_hold_threshold;
 extern uint64_t gpio_debounce_time;
 extern uint8_t our_descriptor_number;
+extern uint8_t boot_protocol;  // the setting, BootProtocol
 extern bool ignore_auth_dev_inputs;
 extern uint8_t gpio_output_mode;
 extern bool normalize_gamepad_inputs;
@@ -59,6 +60,7 @@ extern std::vector<std::vector<expr_elem_t>> expressions;
 extern bool monitor_enabled;
 
 extern const our_descriptor_def_t* our_descriptor;
+extern uint8_t our_boot_protocol;  // the one in use, decided at boot
 
 extern uint8_t gpio_out_state[4];
 
@@ -74,7 +76,7 @@ extern std::vector<uint8_t> custom_descriptor;
 extern uint16_t custom_vendor_id;  // 0 = default
 extern uint16_t custom_product_id;
 
-extern bool boot_protocol_keyboard;
+extern bool boot_protocol_active;  // the host switched to the boot protocol
 extern bool boot_protocol_updated;
 
 #endif

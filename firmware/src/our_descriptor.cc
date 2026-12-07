@@ -541,7 +541,7 @@ const uint32_t xac_compat_passthrough_map[][2] = {
 void kb_mouse_handle_set_report(uint8_t report_id, const uint8_t* buffer, uint16_t reqlen) {
     if (report_id == REPORT_ID_MULTIPLIER && reqlen >= 1) {
         memcpy(&resolution_multiplier, buffer, 1);
-    } else if (boot_protocol_keyboard || (report_id == REPORT_ID_LEDS)) {
+    } else if ((boot_protocol_active && (our_boot_protocol == BOOT_PROTOCOL_KEYBOARD)) || (report_id == REPORT_ID_LEDS)) {
         handle_received_report(buffer, reqlen, OUR_OUT_INTERFACE, report_id);
     }
 }
@@ -712,7 +712,6 @@ const our_descriptor_def_t our_descriptors[] = {
         .idx = 0,
         .descriptor = our_report_descriptor_kb_mouse,
         .descriptor_length = sizeof(our_report_descriptor_kb_mouse),
-        .boot_keyboard = true,
         .remote_wakeup = true,
         .handle_received_report = do_handle_received_report,
         .handle_get_report = kb_mouse_handle_get_report,
@@ -724,7 +723,6 @@ const our_descriptor_def_t our_descriptors[] = {
         .idx = 1,
         .descriptor = our_report_descriptor_absolute,
         .descriptor_length = sizeof(our_report_descriptor_absolute),
-        .boot_keyboard = true,
         .remote_wakeup = true,
         .handle_received_report = do_handle_received_report,
         .handle_get_report = kb_mouse_handle_get_report,
@@ -853,3 +851,35 @@ uint8_t const boot_kb_report_descriptor[] = {
 };
 
 const uint32_t boot_kb_report_descriptor_length = sizeof(boot_kb_report_descriptor);
+
+// This isn't sent to the host either.
+uint8_t const boot_mouse_report_descriptor[] = {
+    0x05, 0x01,  // Usage Page (Generic Desktop Ctrls)
+    0x09, 0x02,  // Usage (Mouse)
+    0xA1, 0x01,  // Collection (Application)
+    0x09, 0x01,  //   Usage (Pointer)
+    0xA1, 0x00,  //   Collection (Physical)
+    0x05, 0x09,  //     Usage Page (Button)
+    0x19, 0x01,  //     Usage Minimum (0x01)
+    0x29, 0x03,  //     Usage Maximum (0x03)
+    0x15, 0x00,  //     Logical Minimum (0)
+    0x25, 0x01,  //     Logical Maximum (1)
+    0x75, 0x01,  //     Report Size (1)
+    0x95, 0x03,  //     Report Count (3)
+    0x81, 0x02,  //     Input (Data,Var,Abs,No Wrap,Linear,Preferred State,No Null Position)
+    0x75, 0x05,  //     Report Size (5)
+    0x95, 0x01,  //     Report Count (1)
+    0x81, 0x03,  //     Input (Const,Var,Abs,No Wrap,Linear,Preferred State,No Null Position)
+    0x05, 0x01,  //     Usage Page (Generic Desktop Ctrls)
+    0x09, 0x30,  //     Usage (X)
+    0x09, 0x31,  //     Usage (Y)
+    0x15, 0x81,  //     Logical Minimum (-127)
+    0x25, 0x7F,  //     Logical Maximum (127)
+    0x75, 0x08,  //     Report Size (8)
+    0x95, 0x02,  //     Report Count (2)
+    0x81, 0x06,  //     Input (Data,Var,Rel,No Wrap,Linear,Preferred State,No Null Position)
+    0xC0,        //   End Collection
+    0xC0,        // End Collection
+};
+
+const uint32_t boot_mouse_report_descriptor_length = sizeof(boot_mouse_report_descriptor);
