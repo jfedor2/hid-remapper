@@ -332,10 +332,13 @@ struct macro_usage_t {
 
 #define MACRO_VALUE_MAX 0x7FFFFF
 
+// A step can have a macro among its usages. That macro is played in its place, with
+// its own step duration, and the step's other usages are held while it plays.
 struct macro_t {
     std::vector<std::vector<macro_usage_t>> entries;
     uint16_t entry_duration = 0;  // 0 means 1ms
     bool repeating = false;
+    bool valid = true;  // see validate_macros()
 
     bool empty() const {
         return entries.empty();

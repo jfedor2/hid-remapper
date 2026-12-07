@@ -746,14 +746,68 @@ function set_macros_ui_state() {
 }
 
 function set_macro_previews() {
+    const problems = macro_problems(config['macros']);
     for (let i = 0; i < config['macros'].length; i++) {
         const macro_element = document.getElementById('macro_' + i);
         const preview = Array.from(macro_element.querySelectorAll('.macro_entry'),
             (entry_element) => Array.from(entry_element.querySelectorAll('.macro_item_usage .button_label'),
                 (item_element) => item_element.innerText == "Nothing" ? "∅" : item_element.innerText
             ).join('+')).join(', ');
-        macro_element.querySelector('.macro_preview').innerText = preview;
+        const preview_element = macro_element.querySelector('.macro_preview');
+        const problem = problems[i] && ('Invalid: ' + problems[i]);
+        preview_element.innerText = problem ?? preview;
+        preview_element.classList.toggle('text-muted', !problem);
+        preview_element.classList.toggle('text-danger', !!problem);
+        const problem_element = macro_element.querySelector('.macro_problem');
+        problem_element.innerText = problem ?? '';
+        problem_element.classList.toggle('d-none', !problem);
     }
+}
+
+// A step can reference another macro, which is played in its place. The firmware ignores
+// macros that would never end, ones with a step that references more than one macro and
+// ones that reference a macro like that. Returns why for each macro, or null.
+function macro_problems(macros) {
+    const references = (entry) => entry
+        .map((item) => split_usage(split_macro_item(item).usage))
+        .filter(({ tlc, usage }) => ((usage & 0xFFFF0000) >>> 0 == MACRO_USAGE_PAGE) &&
+            ((tlc == 0) || (tlc == REMAPPER_TLC)) && ((usage & 0xFFFF) != 0))
+        .map(({ usage }) => (usage & 0xFFFF) - 1);
+    const CHECKING = 1;
+    const CHECKED = 2;
+    const state = macros.map(() => 0);
+    const problems = macros.map(() => null);
+    const check = (i) => {
+        state[i] = CHECKING;
+        for (const entry of macros[i]['entries']) {
+            const refs = references(entry);
+            if (refs.length > 1) {
+                problems[i] ??= 'a step references more than one macro';
+            }
+            for (const j of refs) {
+                if (j >= macros.length) {
+                    continue;
+                }
+                if (state[j] == CHECKING) {
+                    problems[i] ??= 'infinite loop';
+                    continue;
+                }
+                if (state[j] != CHECKED) {
+                    check(j);
+                }
+                if (problems[j]) {
+                    problems[i] ??= 'references Macro ' + (j + 1);
+                }
+            }
+        }
+        state[i] = CHECKED;
+    };
+    for (let i = 0; i < macros.length; i++) {
+        if (state[i] != CHECKED) {
+            check(i);
+        }
+    }
+    return problems;
 }
 
 function set_expressions_ui_state() {

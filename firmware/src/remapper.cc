@@ -130,13 +130,18 @@ uint8_t layer_state_mask = 1;
 
 std::vector<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
 
-struct macro_entry_t {
+std::queue<uint16_t> macro_queue;  // indexes of the macros waiting to be played
+
+// The macro being played and the step it's on, then the macro that step references
+// and the step that one's on, and so on. The last one's step is the one being timed.
+struct macro_frame_t {
+    uint16_t macro;
+    uint16_t entry;
     uint16_t duration_left;
-    bool started = false;
-    std::vector<macro_usage_t> items;
+    bool started;  // its step's usages were applied before (relative ones only count once)
 };
 
-std::queue<macro_entry_t> macro_queue;
+std::vector<macro_frame_t> macro_stack;
 
 uint32_t reports_received;
 uint32_t reports_sent;
@@ -788,6 +793,93 @@ static inline bool macro_source_pressed(const map_source_t& map_source) {
     return macro_source_active(map_source) && !macro_source_active(map_source, PREV_STATE_OFFSET);
 }
 
+// The index of the macro a macro step references, or -1.
+static int32_t macro_reference(const std::vector<macro_usage_t>& entry) {
+    for (auto const& item : entry) {
+        if (is_ours(item.usage, item.tlc, MACRO_USAGE_PAGE) && ((item.usage & 0xFFFF) != 0)) {
+            return (item.usage & 0xFFFF) - 1;
+        }
+    }
+    return -1;
+}
+
+// Starts the step the last macro_stack frame is on: if it references a macro, that
+// macro is played in its place. Past a macro's last step, the step that referenced it
+// is done too. A reference to a macro with no steps is a step that takes no time.
+static void enter_macro_step() {
+    while (!macro_stack.empty()) {
+        // Only valid macros get here, so there are no loops; this is in case
+        // the config changed while a macro was playing.
+        if (macro_stack.size() > macros.size()) {
+            macro_stack.clear();
+            break;
+        }
+        macro_frame_t& frame = macro_stack.back();
+        if ((frame.macro >= macros.size()) || (frame.entry >= macros[frame.macro].entries.size())) {
+            macro_stack.pop_back();
+            if (!macro_stack.empty()) {
+                macro_stack.back().entry++;
+            }
+            continue;
+        }
+        const macro_t& macro = macros[frame.macro];
+        frame.duration_left = macro.entry_duration;
+        frame.started = false;
+        int32_t ref = macro_reference(macro.entries[frame.entry]);
+        if (ref < 0) {
+            break;
+        }
+        macro_stack.push_back((macro_frame_t){ .macro = (uint16_t) ref, .entry = 0 });
+    }
+}
+
+// A macro doesn't do anything if it would never end, because it references itself,
+// directly or through other macros, or if one of its steps references more than one
+// macro. Neither does one that references a macro like that.
+static void validate_macro(uint16_t idx, std::vector<uint8_t>& state) {
+    const uint8_t CHECKING = 1;
+    const uint8_t CHECKED = 2;
+    macro_t& macro = macros[idx];
+    state[idx] = CHECKING;
+    macro.valid = true;
+    for (auto const& entry : macro.entries) {
+        int nrefs = 0;
+        for (auto const& item : entry) {
+            if (!is_ours(item.usage, item.tlc, MACRO_USAGE_PAGE) || ((item.usage & 0xFFFF) == 0)) {
+                continue;
+            }
+            nrefs++;
+            uint32_t ref = (item.usage & 0xFFFF) - 1;
+            if (ref >= macros.size()) {
+                continue;  // there's no such macro, it's one with no steps
+            }
+            if (state[ref] == CHECKING) {
+                macro.valid = false;
+            } else {
+                if (state[ref] != CHECKED) {
+                    validate_macro(ref, state);
+                }
+                if (!macros[ref].valid) {
+                    macro.valid = false;
+                }
+            }
+        }
+        if (nrefs > 1) {
+            macro.valid = false;
+        }
+    }
+    state[idx] = CHECKED;
+}
+
+static void validate_macros() {
+    std::vector<uint8_t> state(macros.size(), 0);
+    for (uint16_t i = 0; i < macros.size(); i++) {
+        if (state[i] == 0) {
+            validate_macro(i, state);
+        }
+    }
+}
+
 // Our usage definition for a usage in a top-level collection, or NULL.
 static const usage_def_t* find_our_usage(uint8_t tlc, uint32_t usage) {
     auto search = our_usages_flat.find(our_usage_key(tlc, usage));
@@ -968,6 +1060,10 @@ void set_mapping_from_config() {
     }
 
     my_mutex_enter(MutexId::MACROS);
+    validate_macros();
+    // Queued macros' indexes are the old config's.
+    std::queue<uint16_t>().swap(macro_queue);
+    macro_stack.clear();
     for (auto const& macro : macros) {
         for (auto const& usages : macro.entries) {
             for (auto const& item : usages) {
@@ -1723,29 +1819,30 @@ void process_mapping() {
     // queue triggered macros
     // Repeating macros go in the queue again when everything in it is done. If several
     // are triggered, they all do, so that they take turns.
-    bool queue_repeating = macro_queue.empty();
+    bool queue_repeating = macro_queue.empty() && macro_stack.empty();
+    my_mutex_enter(MutexId::MACROS);
     for (auto const& rev_map : reverse_mapping_macros) {
         uint16_t macro_idx = (rev_map.target & 0xFFFF) - 1;
         if (macro_idx >= macros.size()) {
             continue;
         }
         macro_t const& macro = macros[macro_idx];
+        if (!macro.valid || macro.empty()) {
+            continue;
+        }
         for (auto const& map_source : rev_map.sources) {
             if (!(layer_state_mask & map_source.layer_mask)) {
                 continue;
             }
             if (macro.repeating ? (queue_repeating && macro_source_active(map_source)) : macro_source_pressed(map_source)) {
-                my_mutex_enter(MutexId::MACROS);
-                for (auto const& usages : macro.entries) {
-                    macro_queue.push((macro_entry_t){ duration_left : macro.entry_duration, items : usages });
-                }
-                my_mutex_exit(MutexId::MACROS);
+                macro_queue.push(macro_idx);
                 if (macro.repeating) {
                     break;
                 }
             }
         }
     }
+    my_mutex_exit(MutexId::MACROS);
 
     memcpy(input_state + PREV_STATE_OFFSET, input_state, used_state_slots * sizeof(input_state[0]));
     digipot_state[0] = 128;
@@ -1863,54 +1960,79 @@ void process_mapping() {
     }
 
     // execute queued macros
-    if (!macro_queue.empty()) {
-        for (auto const& item : macro_queue.front().items) {
-            uint32_t usage = item.usage;
-            if (is_ours(usage, item.tlc, GPIO_USAGE_PAGE)) {
-                put_bits(gpio_out_state, sizeof(gpio_out_state), (uint16_t) (usage & 0xFFFF), 1, item.value != 0);
-            } else if (is_ours(usage, item.tlc, DPAD_USAGE_PAGE) && have_dpad) {
-                put_bits(&dpad_state, sizeof(dpad_state), (uint16_t) (usage & 0xFFFF) - 1, 1, item.value != 0);
-            } else {
-                const usage_usage_def_t* array_usage = find_our_array_usage(item.tlc, usage);
-                if (array_usage != NULL) {
-                    our_report_t* our_report = find_our_report(array_usage->usage_def.report_id);
-                    // keys can be pressed, but zero doesn't release one that a mapping pressed
-                    for (unsigned int i = 0; (our_report != nullptr) && (item.value != 0) && (i < array_usage->usage_def.count); i++) {
-                        int32_t existing_val = get_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size);
-                        // theoretically zero could be a valid index, but let's ignore that for now
-                        if (existing_val == 0) {
-                            put_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size, array_usage->usage_def.logical_minimum + usage - array_usage->usage);
-                            break;
-                        }
-                    }
-                    // we don't do RollOver
+    my_mutex_enter(MutexId::MACROS);
+    // The config can change before set_mapping_from_config() clears these.
+    for (auto const& frame : macro_stack) {
+        if ((frame.macro >= macros.size()) || (frame.entry >= macros[frame.macro].entries.size())) {
+            macro_stack.clear();
+            break;
+        }
+    }
+    while (macro_stack.empty() && !macro_queue.empty()) {
+        uint16_t macro_idx = macro_queue.front();
+        macro_queue.pop();
+        if ((macro_idx < macros.size()) && macros[macro_idx].valid) {
+            macro_stack.push_back((macro_frame_t){ .macro = macro_idx, .entry = 0 });
+            enter_macro_step();
+        }
+    }
+    if (!macro_stack.empty()) {
+        for (auto const& frame : macro_stack) {
+            for (auto const& item : macros[frame.macro].entries[frame.entry]) {
+                uint32_t usage = item.usage;
+                if (is_ours(usage, item.tlc, MACRO_USAGE_PAGE)) {
+                    continue;  // played by the frames after this one
+                }
+                if (is_ours(usage, item.tlc, GPIO_USAGE_PAGE)) {
+                    put_bits(gpio_out_state, sizeof(gpio_out_state), (uint16_t) (usage & 0xFFFF), 1, item.value != 0);
+                } else if (is_ours(usage, item.tlc, DPAD_USAGE_PAGE) && have_dpad) {
+                    put_bits(&dpad_state, sizeof(dpad_state), (uint16_t) (usage & 0xFFFF) - 1, 1, item.value != 0);
                 } else {
-                    const usage_def_t* found = find_our_usage(item.tlc, usage);
-                    if (found != NULL) {
-                        const usage_def_t& our_usage = *found;
-                        our_report_t* our_report = find_our_report(our_usage.report_id);
-                        if (our_usage.is_relative) {
-                            if (!macro_queue.front().started) {
-                                add_relative_macro_value(item, our_usage);
+                    const usage_usage_def_t* array_usage = find_our_array_usage(item.tlc, usage);
+                    if (array_usage != NULL) {
+                        our_report_t* our_report = find_our_report(array_usage->usage_def.report_id);
+                        // keys can be pressed, but zero doesn't release one that a mapping pressed
+                        for (unsigned int i = 0; (our_report != nullptr) && (item.value != 0) && (i < array_usage->usage_def.count); i++) {
+                            int32_t existing_val = get_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size);
+                            // theoretically zero could be a valid index, but let's ignore that for now
+                            if (existing_val == 0) {
+                                put_bits(our_report->data(), our_report->size, array_usage->usage_def.bitpos + i * array_usage->usage_def.size, array_usage->usage_def.size, array_usage->usage_def.logical_minimum + usage - array_usage->usage);
+                                break;
                             }
-                        } else if (our_report != nullptr) {
-                            // Like with mappings, no negative values.
-                            int32_t max = (our_usage.size < 24) ? ((1 << our_usage.size) - 1) : MACRO_VALUE_MAX;
-                            put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, std::clamp<int32_t>(item.value, 0, max));
+                        }
+                        // we don't do RollOver
+                    } else {
+                        const usage_def_t* found = find_our_usage(item.tlc, usage);
+                        if (found != NULL) {
+                            const usage_def_t& our_usage = *found;
+                            our_report_t* our_report = find_our_report(our_usage.report_id);
+                            if (our_usage.is_relative) {
+                                if (!frame.started) {
+                                    add_relative_macro_value(item, our_usage);
+                                }
+                            } else if (our_report != nullptr) {
+                                // Like with mappings, no negative values.
+                                int32_t max = (our_usage.size < 24) ? ((1 << our_usage.size) - 1) : MACRO_VALUE_MAX;
+                                put_bits(our_report->data(), our_report->size, our_usage.bitpos, our_usage.size, std::clamp<int32_t>(item.value, 0, max));
+                            }
                         }
                     }
                 }
             }
         }
-        macro_queue.front().started = true;
-        if (macro_queue.front().duration_left > 0) {
-            macro_queue.front().duration_left--;
+        for (auto& frame : macro_stack) {
+            frame.started = true;
+        }
+        if (macro_stack.back().duration_left > 0) {
+            macro_stack.back().duration_left--;
         } else {
             if (or_items == 0) {
-                macro_queue.pop();
+                macro_stack.back().entry++;
+                enter_macro_step();
             }
         }
     }
+    my_mutex_exit(MutexId::MACROS);
 
     if (have_dpad) {
         uint8_t dpad_val = dpad_table[dpad_state];
