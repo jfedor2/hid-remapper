@@ -144,7 +144,7 @@ message DeviceInfo {
     // Bumped only on deliberate breaking changes. A config tool supports a
     // range of these and tells the user to use another tool version otherwise.
     uint32 compat_version = 1;
-    string firmware_version = 2;
+    string build_id = 2;  // git tag the firmware was built from, or commit hash (plus "-dirty")
     Platform platform = 3;
     Variant variant = 4;
     string board = 5;

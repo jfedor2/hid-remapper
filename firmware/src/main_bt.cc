@@ -37,6 +37,7 @@ extern "C" {
 #include "config.h"
 #include "config_pb.h"
 #include "descriptor_parser.h"
+#include "git_describe.h"
 #include "globals.h"
 #include "message_log.h"
 #include "our_descriptor.h"
@@ -1024,6 +1025,7 @@ int main() {
     stdio_init_all();
 
     BT_LOG("HID Remapper Bluetooth starting");
+    printf("HID Remapper %s %s\n", REMAPPER_BOARD, GIT_DESCRIBE);
 
 #ifdef ENABLE_LOG_INFO
     // Route BTstack's log_info / packet dumps to the stdio UART. Do this before

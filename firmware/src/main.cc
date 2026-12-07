@@ -25,6 +25,7 @@
 #include "activity_led.h"
 #include "config.h"
 #include "config_pb.h"
+#include "git_describe.h"
 #ifdef HW_PIN_OVERRIDES
 #include "hardware_config.h"
 #endif
@@ -220,6 +221,7 @@ int main() {
 #endif
 #endif
     stdio_init_all();
+    printf("HID Remapper %s %s\n", REMAPPER_BOARD, GIT_DESCRIBE);
 
     next_print = time_us_64() + 1000000;
 

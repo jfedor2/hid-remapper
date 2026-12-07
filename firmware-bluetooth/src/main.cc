@@ -27,6 +27,7 @@
 #include "config.h"
 #include "config_pb.h"
 #include "descriptor_parser.h"
+#include "git_describe.h"
 #include "globals.h"
 #include "message_log.h"
 #include "our_descriptor.h"
@@ -1329,7 +1330,7 @@ static __attribute__((noinline)) void init_after_config() {
 }
 
 int main() {
-    LOG_INF("HID Remapper Bluetooth");
+    LOG_INF("HID Remapper %s %s", REMAPPER_BOARD, GIT_DESCRIBE);
 
     init_before_config();
     config_pb_init(legacy_config);

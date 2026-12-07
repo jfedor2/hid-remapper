@@ -62,6 +62,17 @@ add_custom_command(
 )
 add_custom_target(config_proto_gen DEPENDS ${CONFIG_PROTO_GEN_DIR}/config.pb.c ${CONFIG_PROTO_GEN_DIR}/config.pb.h)
 
+# Build ID (DeviceInfo.build_id): the git tag, or the commit hash plus "-dirty".
+# Regenerated on every build.
+set(GIT_DESCRIBE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(git_describe
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}/..
+        -DOUTPUT=${GIT_DESCRIBE_DIR}/git_describe.h
+        -P ${CMAKE_CURRENT_LIST_DIR}/git_describe.cmake
+    BYPRODUCTS ${GIT_DESCRIBE_DIR}/git_describe.h
+)
+
 function(add_config_proto TARGET VARIANT)
     target_compile_definitions(${TARGET} PRIVATE
         REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_${VARIANT}
@@ -77,9 +88,9 @@ function(add_config_proto TARGET VARIANT)
         ${NANOPB_PATH}/pb_decode.c
         ${NANOPB_PATH}/pb_encode.c
     )
-    target_include_directories(${TARGET} PRIVATE ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH})
+    target_include_directories(${TARGET} PRIVATE ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH} ${GIT_DESCRIBE_DIR})
     target_link_libraries(${TARGET} hardware_watchdog)
-    add_dependencies(${TARGET} config_proto_gen)
+    add_dependencies(${TARGET} config_proto_gen git_describe)
 endfunction()
 
 # Pin overrides (HardwareConfig), only in the single variant.

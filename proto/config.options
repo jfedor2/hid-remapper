@@ -11,6 +11,6 @@ hid_remapper.Expression.comments type:FT_IGNORE
 hid_remapper.HardwareConfig.board max_size:32
 hid_remapper.UsbHostPorts.dp_pins max_count:4
 
-hid_remapper.DeviceInfo.firmware_version max_size:32
+hid_remapper.DeviceInfo.build_id max_size:32
 hid_remapper.DeviceInfo.board max_size:32
 hid_remapper.DeviceInfo.features max_count:16

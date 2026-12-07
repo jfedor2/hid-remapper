@@ -14,6 +14,7 @@
 #include "config.pb.h"
 #include "config_pb.h"
 #include "crc.h"
+#include "git_describe.h"
 #include "globals.h"
 #ifdef HW_PIN_OVERRIDES
 #include "hardware_config.h"
@@ -173,6 +174,7 @@ static bool encode_device_info(uint32_t* length) {
 #endif
     info.variant = REMAPPER_VARIANT;
     strncpy(info.board, REMAPPER_BOARD, sizeof(info.board) - 1);
+    strncpy(info.build_id, GIT_DESCRIBE, sizeof(info.build_id) - 1);
 
     info.features[info.features_count++] = hid_remapper_Feature_FEATURE_COLLECTIONS;
     info.features[info.features_count++] = hid_remapper_Feature_FEATURE_MONITOR;

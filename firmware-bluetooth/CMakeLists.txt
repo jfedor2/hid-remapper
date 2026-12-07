@@ -33,12 +33,23 @@ add_custom_command(
 add_custom_target(config_proto_gen DEPENDS ${CONFIG_PROTO_GEN_DIR}/config.pb.c ${CONFIG_PROTO_GEN_DIR}/config.pb.h)
 add_dependencies(app config_proto_gen)
 
+# Build ID (DeviceInfo.build_id), as in ../firmware/CMakeLists.txt.
+set(GIT_DESCRIBE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(git_describe
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}/..
+        -DOUTPUT=${GIT_DESCRIBE_DIR}/git_describe.h
+        -P ${CMAKE_CURRENT_LIST_DIR}/../firmware/git_describe.cmake
+    BYPRODUCTS ${GIT_DESCRIBE_DIR}/git_describe.h
+)
+add_dependencies(app git_describe)
+
 target_compile_definitions(app PRIVATE
     REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_BLUETOOTH
     REMAPPER_BOARD="${BOARD}"
 )
 
-target_include_directories(app PRIVATE ${REMAPPER_SRC} ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH})
+target_include_directories(app PRIVATE ${REMAPPER_SRC} ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH} ${GIT_DESCRIBE_DIR})
 
 target_sources(app PRIVATE
     src/main.cc
