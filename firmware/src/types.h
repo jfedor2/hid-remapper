@@ -20,7 +20,6 @@ enum class ConfigCommand : int8_t {
     RESUME = 11,
     PAIR_NEW_DEVICE = 12,
     CLEAR_BONDS = 13,
-    FLASH_B_SIDE = 14,
     CLEAR_MACROS = 15,
     APPEND_TO_MACRO = 16,
     GET_MACRO = 17,

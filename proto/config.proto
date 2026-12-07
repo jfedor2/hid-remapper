@@ -255,8 +255,7 @@ enum Feature {
     FEATURE_PAIRING = 3;
     FEATURE_GPIO = 4;
     FEATURE_MIDI = 5;
-    FEATURE_FLASH_B_SIDE = 6;
-    FEATURE_HARDWARE_CONFIG = 7;
+    FEATURE_HARDWARE_CONFIG = 6;
 }
 
 // Same values as enum class Op in firmware/src/types.h.

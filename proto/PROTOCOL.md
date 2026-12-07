@@ -24,7 +24,7 @@ The framing version is 19. Firmware before the protobuf config had a 32-byte rep
 
 ## Commands
 
-Action commands have the same ids as before the protobuf config: `RESET_INTO_BOOTSEL`, `SUSPEND`, `RESUME`, `PAIR_NEW_DEVICE`, `CLEAR_BONDS`, `FLASH_B_SIDE`, `SET_MONITOR_ENABLED`. The monitor's reports are described [below](#monitor-reports).
+Action commands have the same ids as before the protobuf config: `RESET_INTO_BOOTSEL`, `SUSPEND`, `RESUME`, `PAIR_NEW_DEVICE`, `CLEAR_BONDS`, `SET_MONITOR_ENABLED`. The monitor's reports are described [below](#monitor-reports).
 
 Everything else is a blob transfer. A blob id selects what's transferred: `0` = Config (read/write), `1` = DeviceInfo (read-only), `2` = HardwareConfig (read/write).
 

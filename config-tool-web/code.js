@@ -62,7 +62,6 @@ const RESET_INTO_BOOTSEL = 1;
 const GET_CONFIG = 3;  // legacy, only used to detect older firmware
 const PAIR_NEW_DEVICE = 12;
 const CLEAR_BONDS = 13;
-const FLASH_B_SIDE = 14;
 const SET_MONITOR_ENABLED = 22;
 
 
@@ -197,7 +196,6 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("upload_json").addEventListener("click", upload_json);
     document.getElementById("flash_firmware").addEventListener("click", flash_firmware);
     document.getElementById("restart_device").addEventListener("click", restart_device);
-    document.getElementById("flash_b_side").addEventListener("click", flash_b_side);
     document.getElementById("pair_new_device").addEventListener("click", pair_new_device);
     document.getElementById("clear_bonds").addEventListener("click", clear_bonds);
     document.getElementById("monitor_clear").addEventListener("click", monitor_clear);
@@ -1127,11 +1125,6 @@ async function flash_firmware() {
     await pb_command(RESET_INTO_BOOTSEL);
 }
 
-async function flash_b_side() {
-    display_error("Side B should now be flashed with firmware version matching side A. Disconnect and reconnect the device.");
-    await pb_command(FLASH_B_SIDE);
-}
-
 async function pair_new_device() {
     await pb_command(PAIR_NEW_DEVICE);
 }
@@ -1908,7 +1901,6 @@ function device_buttons_set_disabled_state(state) {
     document.getElementById("save_to_device").disabled = state;
     document.getElementById("flash_firmware").disabled = state;
     document.getElementById("restart_device").disabled = state;
-    document.getElementById("flash_b_side").disabled = state;
     document.getElementById("pair_new_device").disabled = state;
     document.getElementById("clear_bonds").disabled = state;
 }
@@ -1919,7 +1911,6 @@ async function device_feature_buttons_set_visibility() {
     const has = (feature) => features.has(pb.Feature.values[feature]);
     document.getElementById("pair_new_device_container").classList.toggle("d-none", !has("FEATURE_PAIRING"));
     document.getElementById("clear_bonds_container").classList.toggle("d-none", !has("FEATURE_PAIRING"));
-    document.getElementById("flash_b_side_container").classList.toggle("d-none", !has("FEATURE_FLASH_B_SIDE"));
 }
 
 function mask_to_layer_list(layer_mask) {

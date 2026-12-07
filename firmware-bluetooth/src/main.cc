@@ -1223,9 +1223,6 @@ bool take_unlock_flag() {
     return set;
 }
 
-void flash_b_side() {
-}
-
 void pair_new_device() {
     peers_only = false;
     k_work_reschedule(&scan_start_work, K_MSEC(SCAN_DELAY_MS));

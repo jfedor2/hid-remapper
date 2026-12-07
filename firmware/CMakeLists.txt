@@ -175,10 +175,6 @@ add_executable(remapper_dual_a
     src/serial.cc
     src/tick.cc
     src/activity_led.cc
-    src/pico_debug/swd.c
-    src/pico_debug/flash.c
-    src/pico_debug/adi.c
-    dual_b_binary.c
     src/ps_auth.cc
     $<$<STREQUAL:${PICO_BOARD},remapper_v7>:src/i2c.cc>
     $<$<STREQUAL:${PICO_BOARD},remapper_v7>:src/mcp4651.cc>
@@ -186,7 +182,6 @@ add_executable(remapper_dual_a
 target_include_directories(remapper_dual_a PRIVATE
     src
     src/tusb_config_device
-    src/pico_debug
 )
 target_link_libraries(remapper_dual_a
     pico_stdlib
@@ -197,7 +192,6 @@ target_link_libraries(remapper_dual_a
     tinyusb_board
     pico_unique_id
 )
-pico_generate_pio_header(remapper_dual_a ${CMAKE_CURRENT_LIST_DIR}/src/pico_debug/swd.pio)
 add_fault_led(remapper_dual_a)
 add_config_proto(remapper_dual_a DUAL)
 pico_add_extra_outputs(remapper_dual_a)

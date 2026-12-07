@@ -130,9 +130,6 @@ bool take_unlock_flag() {
     return set;
 }
 
-void flash_b_side() {
-}
-
 void interval_override_updated() {
 }
 

@@ -179,9 +179,6 @@ static bool encode_device_info(uint32_t* length) {
     if (get_gpio_valid_pins_mask() != 0) {
         info.features[info.features_count++] = hid_remapper_Feature_FEATURE_GPIO;
     }
-    if (REMAPPER_VARIANT == hid_remapper_Variant_VARIANT_DUAL) {
-        info.features[info.features_count++] = hid_remapper_Feature_FEATURE_FLASH_B_SIDE;
-    }
     if (REMAPPER_VARIANT == hid_remapper_Variant_VARIANT_BLUETOOTH) {
         info.features[info.features_count++] = hid_remapper_Feature_FEATURE_PAIRING;
     }
@@ -238,7 +235,6 @@ bool config_pb_is_action_command(ConfigCommand command) {
         case ConfigCommand::RESUME:
         case ConfigCommand::PAIR_NEW_DEVICE:
         case ConfigCommand::CLEAR_BONDS:
-        case ConfigCommand::FLASH_B_SIDE:
         case ConfigCommand::SET_MONITOR_ENABLED:
             return true;
         default:

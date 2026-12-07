@@ -854,9 +854,6 @@ static void handle_action_command(ConfigCommand command, const uint8_t* data) {
         case ConfigCommand::CLEAR_BONDS:
             clear_bonds();
             break;
-        case ConfigCommand::FLASH_B_SIDE:
-            flash_b_side();
-            break;
         case ConfigCommand::SET_MONITOR_ENABLED: {
             monitor_t* monitor = (monitor_t*) data;
             set_monitor_enabled(monitor->enabled);

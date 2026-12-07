@@ -10,12 +10,10 @@
 #include "serial.h"
 #include "tick.h"
 
-#include "dual_b_binary.h"
-
+// for PIN_SWDCLK and PIN_SWDIO (the board's, or the defaults): A is wired to B's SWD,
+// which the combined UF2's flash_b_side.cc uses to flash B, so they're not GPIO pins
 extern "C" {
-#include "adi.h"
-#include "flash.h"
-#include "swd.h"
+#include "pico_debug/swd.h"
 }
 
 void send_b_init() {
@@ -116,25 +114,6 @@ void read_report(bool* new_report, bool* tick) {
 void interval_override_updated() {
     restart_t msg;
     serial_write((uint8_t*) &msg, sizeof(msg));
-}
-
-bool swd_initialized = false;
-
-void flash_b_side() {
-    if (!swd_initialized) {
-        printf("swd_init: %d\n", swd_init());
-        swd_initialized = true;
-    }
-    printf("dp_init: %d\n", dp_init());
-
-    core_select(0);
-    core_reset_halt();
-    core_select(1);
-    core_reset_halt();
-    core_select(0);
-
-    rp2040_add_flash_bit(0, dual_b_binary, dual_b_binary_length);
-    rp2040_add_flash_bit(0xffffffff, NULL, 0);
 }
 
 uint8_t buffer[64 + sizeof(send_out_report_t)];
