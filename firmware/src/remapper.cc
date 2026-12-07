@@ -1353,9 +1353,11 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 // The value will show up *1000, but that's okay, we don't
                 // want to lose the fractional part.
                 if (monitor_enabled) {
-                    if (stack[ptr - 1] != monitor_input_state[stack[ptr]]) {
-                        if (monitor_usage(stack[ptr], stack[ptr - 1], 0)) {
-                            monitor_input_state[stack[ptr]] = stack[ptr - 1];
+                    uint8_t tlc = stack[ptr].tlc;
+                    uint64_t monitor_key = ((uint64_t) tlc << 32) | (uint32_t) stack[ptr];
+                    if (stack[ptr - 1] != monitor_input_state[monitor_key]) {
+                        if (monitor_usage(stack[ptr], stack[ptr - 1], 0, tlc)) {
+                            monitor_input_state[monitor_key] = stack[ptr - 1];
                         }
                     }
                 }

@@ -164,4 +164,4 @@ Here's a list of all operations that can be used in an expression. Each operatio
 | `deadzone` | _x_, _y_, _deadzone\_radius_ | _new\_x_, _new\_y_ | Applies a radial deadzone to stick inputs.
 | `deadzone2` | _x_, _y_, _inner\_deadzone_, _outer\_deadzone_ | _new\_x_, _new\_y_ | Applies a radial inner and outer deadzone to stick inputs.
 | `dpad` | _left_state_, _right_state_, _up_state_, _down_state_ | d-pad output state | Takes four input states and produces a 0-8 value like the one used by the d-pad (hat switch). |
-| `monitor` | _x_, _usage_ | | Sends x to the Monitor as the given usage. |
+| `monitor` | _x_, _usage_ | | Sends x to the Monitor as the given usage, in the usage's collection if it has one. |
