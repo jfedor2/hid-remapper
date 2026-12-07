@@ -285,6 +285,7 @@ static void track_ranges(const expr_elem_t& elem, expr_range_t* stack, int16_t o
         case Op::NOT:
         case Op::AUTO_REPEAT:
         case Op::PLUGGED_IN:
+        case Op::MACROQ:
         case Op::INPUT_STATE_BINARY:
         case Op::PREV_INPUT_STATE_BINARY:
             *top = make_range(0, 1000);
@@ -378,6 +379,7 @@ bool is_expr_valid(uint16_t expr, uint16_t& nregisters) {
             case Op::LAYER_STATE:
             case Op::TIME_SEC:
             case Op::PLUGGED_IN:
+            case Op::MACROQ:
                 if (on_stack >= STACK_SIZE) {
                     return false;
                 }
@@ -1639,6 +1641,10 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
             case Op::OR:
                 stack[ptr - 1] = ((stack[ptr - 1] != 0) || (stack[ptr] != 0)) * 1000;
                 ptr--;
+                break;
+            case Op::MACROQ:
+                // a macro is playing or waiting to be played
+                stack[++ptr] = (!macro_queue.empty() || !macro_stack.empty()) * 1000;
                 break;
             case Op::PLUGGED_IN:
                 stack[++ptr] = 1000 * any_device_on(port_register);

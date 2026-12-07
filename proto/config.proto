@@ -310,4 +310,5 @@ enum ExprOp {
     COMMENT = 56;     // does nothing; the text is in Expression.comments
     AND = 57;
     OR = 58;
+    MACROQ = 59;
 }

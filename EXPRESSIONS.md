@@ -165,6 +165,7 @@ Here's a list of all operations that can be used in an expression. Each operatio
 | `hold_state` | _usage_ | _hold\_state(usage)_ | 1 if input is in hold state, 0 otherwise. |
 | `port` | _port_ | | Sets the value of the port register that determines which input state is fetched by `input_state` etc. Defaults to 0 at the beginning of each mapping engine iteration, which means "all ports". 1-15 is a hub port (on root port 1). Larger values are a whole port path, root port × 4096 + hub port × 256 + second level hub port × 16 + interface (USB interface number + 1), for example 4608 for 1.2.0.0. A 0 in the root port or interface position means all of them and 0 in both hub port positions means any hub ports. |
 | `plugged_in` | | plugged-in state | 1 if something is plugged in where the currently selected port says or if selected port is 0, 0 otherwise. |
+| `macroq` | | macro state | 1 if a macro is playing or waiting to be played, 0 otherwise. |
 | `deadzone` | _x_, _y_, _deadzone\_radius_ | _new\_x_, _new\_y_ | Applies a radial deadzone to stick inputs.
 | `deadzone2` | _x_, _y_, _inner\_deadzone_, _outer\_deadzone_ | _new\_x_, _new\_y_ | Applies a radial inner and outer deadzone to stick inputs.
 | `dpad` | _left_state_, _right_state_, _up_state_, _down_state_ | d-pad output state | Takes four input states and produces a 0-8 value like the one used by the d-pad (hat switch). |

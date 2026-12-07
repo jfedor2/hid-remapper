@@ -121,6 +121,7 @@ const ops = {
     "COMMENT": 56,
     "AND": 57,
     "OR": 58,
+    "MACROQ": 59,
 };
 
 const opcodes = Object.fromEntries(Object.entries(ops).map(([key, value]) => [value, key]));
