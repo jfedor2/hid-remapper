@@ -146,6 +146,8 @@ enum class Op : int8_t {
     DEADZONE2 = 54,
     PUSH_USAGE = 55,  // a usage, as is
     COMMENT = 56,     // only in stored configs, dropped when they're loaded
+    AND = 57,
+    OR = 58,
 };
 
 // PUSH, PUSH_HEX and PUSH_USAGE are followed by a value. PUSH_HEX and PUSH_USAGE push it

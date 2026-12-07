@@ -302,4 +302,6 @@ enum ExprOp {
     DEADZONE2 = 54;
     PUSH_USAGE = 55;  // a usage as is; the tool writes it as 9:1
     COMMENT = 56;     // does nothing; the text is in Expression.comments
+    AND = 57;
+    OR = 58;
 }

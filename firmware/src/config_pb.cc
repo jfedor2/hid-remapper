@@ -43,7 +43,7 @@ static const uint8_t MAPPING_FLAG_TAP = 1 << 1;
 static const uint8_t MAPPING_FLAG_HOLD = 1 << 2;
 
 static const uint32_t DEFAULT_SCALING = 1000;
-static const uint8_t MAX_OP = (uint8_t) Op::COMMENT;
+static const uint8_t MAX_OP = (uint8_t) Op::OR;
 
 // Everything a Config message sets, decoded and validated before any of it
 // replaces the current config. Starts out with the defaults.

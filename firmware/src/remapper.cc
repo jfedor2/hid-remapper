@@ -274,6 +274,8 @@ static void track_ranges(const expr_elem_t& elem, expr_range_t* stack, int16_t o
         case Op::EQ:
         case Op::GT:
         case Op::LT:
+        case Op::AND:
+        case Op::OR:
         case Op::NOT:
         case Op::AUTO_REPEAT:
         case Op::PLUGGED_IN:
@@ -419,6 +421,8 @@ bool is_expr_valid(uint16_t expr, uint16_t& nregisters) {
             case Op::DIV:
             case Op::SUB:
             case Op::LT:
+            case Op::AND:
+            case Op::OR:
                 if (on_stack < 2) {
                     return false;
                 }
@@ -1517,6 +1521,14 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
                 break;
             case Op::LT:
                 stack[ptr - 1] = (stack[ptr - 1] < stack[ptr]) * 1000;
+                ptr--;
+                break;
+            case Op::AND:
+                stack[ptr - 1] = ((stack[ptr - 1] != 0) && (stack[ptr] != 0)) * 1000;
+                ptr--;
+                break;
+            case Op::OR:
+                stack[ptr - 1] = ((stack[ptr - 1] != 0) || (stack[ptr] != 0)) * 1000;
                 ptr--;
                 break;
             case Op::PLUGGED_IN:

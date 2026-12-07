@@ -116,6 +116,8 @@ const ops = {
     "DEADZONE2": 54,
     "PUSH_USAGE": 55,
     "COMMENT": 56,
+    "AND": 57,
+    "OR": 58,
 };
 
 const opcodes = Object.fromEntries(Object.entries(ops).map(([key, value]) => [value, key]));
