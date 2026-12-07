@@ -1992,12 +1992,17 @@ function base_usage_name(usage, input_labels) {
     return '';
 }
 
+// Only the emulated device type's usages (and our own) get names, so that a target it
+// doesn't have doesn't look like it would work. A custom descriptor's usages have the
+// usual names.
 function readable_target_usage_name(usage) {
     if (usage in usages[config['our_descriptor_number']]) {
         return usages[config['our_descriptor_number']][usage]['name'];
     }
-    // Usages of a custom descriptor have the usual names.
-    return readable_usage_name(usage);
+    if ((config['our_descriptor_number'] == CUSTOM_DESCRIPTOR_NUMBER) || is_remapper_usage(usage)) {
+        return readable_usage_name(usage);
+    }
+    return usage_text(usage);
 }
 
 function set_forced_layers(mapping, mapping_container) {
