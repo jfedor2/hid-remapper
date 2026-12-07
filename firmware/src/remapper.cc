@@ -1279,7 +1279,7 @@ struct stack_value_t {
     }
 };
 
-int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
+int32_t eval_expr(uint16_t expr, uint64_t now) {
     static stack_value_t stack[STACK_SIZE];
     bool debug = false;
     int16_t ptr = -1;
@@ -1352,7 +1352,8 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
                 printf("\nexpr %d\n", expr + 1);
                 break;
             case Op::AUTO_REPEAT:
-                stack[++ptr] = auto_repeat ? 1000 : 0;
+                // Relative outputs always repeat; the op stays for existing expressions.
+                stack[++ptr] = 1000;
                 break;
             case Op::RELU:
                 if (stack[ptr] < 0) {
@@ -1622,7 +1623,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
     return 0;
 }
 
-void process_mapping(bool auto_repeat) {
+void process_mapping() {
     if (suspended) {
         return;
     }
@@ -1682,7 +1683,7 @@ void process_mapping(bool auto_repeat) {
     // XXX should we do this before or after tap-hold/sticky/layer logic?
     port_register = 0;
     for (uint16_t i = 0; i < expressions.size(); i++) {
-        int32_t result = eval_expr(i, frame_counter, auto_repeat);
+        int32_t result = eval_expr(i, frame_counter);
         int32_t* state_ptr = get_state_ptr(EXPR_USAGE_PAGE | (i + 1), 0);
         if (state_ptr != NULL) {
             *state_ptr = result;
@@ -1728,23 +1729,20 @@ void process_mapping(bool auto_repeat) {
                     continue;
                 }
                 int32_t value = 0;
-                // A tap only lasts one frame, so like relative inputs it counts every frame.
-                if (auto_repeat || map_source.is_relative || map_source.tap) {
-                    if (map_source.sticky) {
-                        value = !!(input_value(map_source.input) & map_source.layer_mask) * map_source.scaling;
-                    } else {
-                        if (layer_state_mask & map_source.layer_mask) {
-                            value = input_value(map_source.input);
-                            if (map_source.is_binary) {
-                                value = !!value;
-                            } else {
-                                // A stick at rest doesn't move the mouse.
-                                value -= map_source.input->neutral;
-                            }
-                            value *= map_source.scaling;
-                            if (map_source.value_x1000) {
-                                value /= 1000;
-                            }
+                if (map_source.sticky) {
+                    value = !!(input_value(map_source.input) & map_source.layer_mask) * map_source.scaling;
+                } else {
+                    if (layer_state_mask & map_source.layer_mask) {
+                        value = input_value(map_source.input);
+                        if (map_source.is_binary) {
+                            value = !!value;
+                        } else {
+                            // A stick at rest doesn't move the mouse.
+                            value -= map_source.input->neutral;
+                        }
+                        value *= map_source.scaling;
+                        if (map_source.value_x1000) {
+                            value /= 1000;
                         }
                     }
                 }

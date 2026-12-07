@@ -1248,7 +1248,7 @@ int main() {
             process_pending = true;
         }
         if (atomic_test_and_clear_bit(tick_pending, 0)) {
-            process_mapping(true);
+            process_mapping();
             process_pending = false;
         }
         if (!k_sem_take(&usb_sem0, K_NO_WAIT)) {

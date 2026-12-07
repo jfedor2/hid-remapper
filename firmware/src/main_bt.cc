@@ -1052,7 +1052,7 @@ int main() {
             if (read_gpio(time_us_64())) {
                 activity_led_on();
             }
-            process_mapping(true);
+            process_mapping();
             write_gpio();
             report_processing_pending = false;
         }

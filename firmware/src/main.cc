@@ -220,7 +220,7 @@ int main() {
 #ifdef ADC_ENABLED
             read_adc();
 #endif
-            process_mapping(true);
+            process_mapping();
             write_gpio();
 #ifdef MCP4651_ENABLED
             mcp4651_write();
