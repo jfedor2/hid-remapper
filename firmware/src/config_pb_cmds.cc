@@ -46,6 +46,7 @@ enum class Status : uint8_t {
 
 #define RESPONSE_DATA_SIZE (CONFIG_REPORT_SIZE - 4)
 #define WRITE_CHUNK_MAX 52
+#define SET_REGISTERS_MAX 9
 #define DEVICE_INFO_MAX_SIZE 2048
 #define COMPAT_VERSION 1
 
@@ -77,6 +78,12 @@ static SlotPair* blob_slots(BlobId blob) {
 
 static uint32_t get_u32(const uint8_t* p) {
     uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static uint16_t get_u16(const uint8_t* p) {
+    uint16_t v;
     memcpy(&v, p, sizeof(v));
     return v;
 }
@@ -384,6 +391,17 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
 
         case ConfigCommand::PERSIST:
             status = from_storage(config_slots().persist_running());
+            return true;
+
+        case ConfigCommand::SET_REGISTERS:
+            // up to 9 of (u16 register number, i32 value); register 0 means an unused entry
+            for (uint8_t i = 0; i < SET_REGISTERS_MAX; i++) {
+                const uint8_t* entry = data + i * 6;
+                uint16_t number = get_u16(entry);
+                if (number != 0) {
+                    set_register(number, (int32_t) get_u32(entry + 2));
+                }
+            }
             return true;
 
         case ConfigCommand::REBOOT:

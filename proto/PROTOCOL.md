@@ -37,12 +37,14 @@ Everything else is a blob transfer. A blob id selects what's transferred: `0` = 
 | `WRITE_COMMIT` | 34 | `u32 crc32, u8 flags` (bit 0: persist) | `u8 status` |
 | `PERSIST` | 35 | | `u8 status` |
 | `REBOOT` | 36 | | none (the device restarts after about 100 ms) |
+| `SET_REGISTERS` | 37 | up to 9 × `u16 register, i32 value` | none |
 
 All values are little-endian. Action commands have no response.
 
 - Status values: `0` UNKNOWN (so an all-zero response never reads as success), `1` OK, `2` BAD_BLOB_ID, `3` TOO_BIG, `4` BAD_OFFSET, `5` CRC_MISMATCH, `6` DECODE_ERROR (doesn't decode, or doesn't validate, e.g. an index out of range or an unsupported field), `7` INVALID, `8` READ_ONLY, `9` NOTHING_TO_PERSIST, `10` NOT_WRITABLE, `11` BAD_COMMAND (unknown command, or the report's CRC didn't match), `12` NEWER_VERSION (the config's `config_version` is higher than the firmware knows).
 - `DeviceInfo` is encoded into a 2 KB RAM buffer at `READ_BEGIN(1)`. If the usage lists don't fit, they're cut short and `usage_lists_truncated` is set. It also lists the connected devices (port and VID:PID); the web config tool shows them at the top of the monitor tab and polls `DeviceInfo` every 2 s while that tab is open.
 - `HardwareConfig` (blob id 2) is only in builds that support it (`FEATURE_HARDWARE_CONFIG`); others answer BAD_BLOB_ID.
+- `SET_REGISTERS` lets the host change registers while the config runs, for example to switch layers depending on the application in focus. Registers are numbered from 1, and an entry with register 0 is skipped. Values are as expressions see them, so 1000 is 1. Registers the running config doesn't use (see `DeviceInfo.max_registers` for the limit) are ignored. The values aren't stored: they're cleared when a config is applied, and at boot.
 - `WRITE_CHUNK` offsets must be sequential, which is what lets the firmware program flash as the data arrives (see below).
 
 ## Custom descriptor

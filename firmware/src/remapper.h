@@ -43,6 +43,7 @@ void send_out_report();
 bool send_monitor_report(send_report_t do_send_report);
 void print_stats();
 void reset_state();
+void set_register(uint16_t number, int32_t value);
 
 void set_monitor_enabled(bool enabled);
 bool monitor_usage(uint32_t usage, int32_t value, uint16_t port, uint8_t tlc = 0);  // tlc: intern_tlc()

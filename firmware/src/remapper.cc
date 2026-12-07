@@ -3074,6 +3074,13 @@ void reset_state() {
     frame_counter = 0;
 }
 
+// Registers the config doesn't use don't exist, so setting them does nothing.
+void set_register(uint16_t number, int32_t value) {
+    if ((number >= 1) && (number <= registers.size())) {
+        registers[number - 1] = value;
+    }
+}
+
 void set_monitor_enabled(bool enabled) {
     if (monitor_enabled != enabled) {
         monitor_input_state.clear();

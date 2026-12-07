@@ -9,6 +9,7 @@
 #   pb_config.py hw-get               print the stored hardware config (pin overrides)
 #   pb_config.py hw-set               write the hardware config from JSON on stdin
 #   pb_config.py reboot               reboot the device
+#   pb_config.py set-registers N=V..  set registers (numbered from 1) to values (1.5, -2, ...)
 #
 # Needs protoc and the Python protobuf module: config_pb2 is generated from
 # proto/config.proto on the fly.
@@ -42,6 +43,8 @@ WRITE_CHUNK = 33
 WRITE_COMMIT = 34
 PERSIST = 35
 REBOOT = 36
+SET_REGISTERS = 37
+SET_REGISTERS_MAX = 9
 
 BLOB_CONFIG = 0
 BLOB_DEVICE_INFO = 1
@@ -157,6 +160,8 @@ def main():
     sub.add_parser("hw-get")
     sub.add_parser("hw-set")
     sub.add_parser("reboot")
+    s = sub.add_parser("set-registers")
+    s.add_argument("assignments", nargs="+", metavar="N=V", help="register number (from 1) and value")
     args = parser.parse_args()
 
     pb = load_config_pb2()
@@ -187,6 +192,13 @@ def main():
         device.write_blob(BLOB_HARDWARE_CONFIG, hw.SerializeToString(), True)
     elif args.cmd == "reboot":
         device.command(REBOOT, response=False)
+    elif args.cmd == "set-registers":
+        entries = []
+        for a in args.assignments:
+            n, v = a.split("=")
+            entries.append(struct.pack("<Hl", int(n), round(float(v) * 1000)))
+        for i in range(0, len(entries), SET_REGISTERS_MAX):
+            device.command(SET_REGISTERS, b"".join(entries[i : i + SET_REGISTERS_MAX]), response=False)
 
 
 if __name__ == "__main__":

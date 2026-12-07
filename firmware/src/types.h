@@ -40,6 +40,7 @@ enum class ConfigCommand : int8_t {
     WRITE_COMMIT = 34,
     PERSIST = 35,
     REBOOT = 36,
+    SET_REGISTERS = 37,
 };
 
 // Top-level collections (usage page << 16 | usage, e.g. 0x00010002 for Mouse) are
