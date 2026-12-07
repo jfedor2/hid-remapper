@@ -5,7 +5,9 @@
 # Needs west and the Zephyr SDK, for example from the Zephyr CI Docker image
 # (start from the top level of the repository):
 #
-#   docker run --rm -v $(pwd):/workdir/project -w /workdir/project/firmware-bluetooth \
+#   docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp \
+#       -e ZEPHYR_SDK_INSTALL_DIR=/opt/toolchains/zephyr-sdk-1.0.1 \
+#       -v $(pwd):/workdir/project -w /workdir/project/firmware-bluetooth \
 #       ghcr.io/zephyrproject-rtos/ci:v0.29.2 ./build.sh
 #
 # Each build names the nRF Connect SDK version it uses, so that boards whose

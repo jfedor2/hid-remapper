@@ -89,7 +89,10 @@ make
 To compile the nRF52 firmware, run `firmware-bluetooth/build.sh`. It checks out the nRF Connect SDK under `firmware-bluetooth/sdk` and builds all the supported boards, putting the results in `firmware-bluetooth/artifacts`. It needs west and the Zephyr SDK, so the easiest way is to run it in Docker like this (start from the top level of the repository or adjust the path accordingly):
 
 ```
-docker run --rm -v $(pwd):/workdir/project -w /workdir/project/firmware-bluetooth ghcr.io/zephyrproject-rtos/ci:v0.29.2 ./build.sh
+docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp \
+    -e ZEPHYR_SDK_INSTALL_DIR=/opt/toolchains/zephyr-sdk-1.0.1 \
+    -v $(pwd):/workdir/project -w /workdir/project/firmware-bluetooth \
+    ghcr.io/zephyrproject-rtos/ci:v0.29.2 ./build.sh
 ```
 
 You can pass build names (like `seeed_xiao_nrf52840`) to `build.sh` to only build some of the boards.
