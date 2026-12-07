@@ -10,12 +10,14 @@
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/drivers/retained_mem.h>
 #include <zephyr/drivers/usb/udc.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/hash_function.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/types.h>
@@ -1034,7 +1036,19 @@ USBD_DEVICE_DEFINE(usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), 0xCAFE, 0xBAF
 
 USBD_DESC_LANG_DEFINE(desc_lang);
 USBD_DESC_MANUFACTURER_DEFINE(desc_manufacturer, USB_MANUFACTURER);
-USBD_DESC_PRODUCT_DEFINE(desc_product, "HID Remapper Bluetooth");
+// "HID Remapper XXXX" like on RP2040, XXXX from the device ID (set_product_string()).
+// USBD_DESC_PRODUCT_DEFINE() would make the string const.
+#define PRODUCT_STRING "HID Remapper XXXX"
+static uint8_t product_string[] = PRODUCT_STRING;
+static struct usbd_desc_node desc_product = {
+    .str = {
+        .utype = USBD_DUT_STRING_PRODUCT,
+        .ascii7 = true,
+    },
+    .ptr = product_string,
+    .bLength = USB_STRING_DESCRIPTOR_LENGTH(PRODUCT_STRING),
+    .bDescriptorType = USB_DESC_STRING,
+};
 USBD_DESC_SERIAL_NUMBER_DEFINE(desc_serial_number);
 
 USBD_CONFIGURATION_DEFINE(fs_config, 0, 50, NULL);  // 50*2 mA = 100 mA
@@ -1091,7 +1105,27 @@ static bool add_configuration(enum usbd_speed speed, struct usbd_config_node* co
            CHK(usbd_device_set_code_triple(&usbd, speed, 0, 0, 0));
 }
 
+static void set_product_string() {
+    static const char id_chars[33] = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+    uint8_t device_id[16];
+    uint32_t hash = 0;
+
+    ssize_t length = hwinfo_get_device_id(device_id, sizeof(device_id));
+    if (length > 0) {
+        hash = sys_hash32(device_id, length);
+    } else {
+        LOG_ERR("hwinfo_get_device_id() returned %d", (int) length);
+    }
+
+    uint8_t* id = product_string + sizeof(product_string) - 1 - 4;
+    for (int i = 0; i < 4; i++) {
+        id[i] = id_chars[(hash >> (i * 5)) & 0x1F];
+    }
+}
+
 static void usb_init() {
+    set_product_string();
+
     if (!device_is_ready(hid_dev0) || !device_is_ready(hid_dev1)) {
         LOG_ERR("HID devices not ready");
         return;
