@@ -13,7 +13,7 @@ The two analog values are exposed as usages 0xfff80000 and 0xfff80001.
 So for example if your joystick sits around 2000 when neutral and goes from 500 to 3500 when moved, you could use an expression like this for one of its axes:
 
 ```
-0xfff80000 input_state 
+0xfff80000 input_state_raw
 -2000 add 
 0.085 mul
 128 add

@@ -23,7 +23,7 @@ To achieve this we add a mapping with "Expression 1" as the input and "Cursor X"
 ```
 1:30 input_state
 ```
-The `1:30` part puts that value on the stack. The `input_state` operation takes one value from the stack, fetches the input state value corresponding to that usage code, and puts it on the stack. What values does a controller send for the left analog stick? Again, this is something that you could check using the "Monitor" tab. In our case it sends values between 0 and 255, with 0 corresponding to the stick all the way to the left, 255 all the way to the right, and 128 corresponding to the stick’s neutral center position. What we would like to have is negative values for when the stick is moved to the left and positive values when it’s moved to the right, so we’ll just subtract 128 from the input value. We can do that by extending our expression like this:
+The `1:30` part puts that value on the stack. The `input_state` operation takes one value from the stack, fetches the input state value corresponding to that usage code, and puts it on the stack. What values does a controller send for the left analog stick? Again, this is something that you could check using the "Monitor" tab. `input_state` gives inputs like this one in the range 0 to 255, whatever range the device itself uses: 0 corresponds to the stick all the way to the left, 255 all the way to the right, and 128 to the stick’s neutral center position. What we would like to have is negative values for when the stick is moved to the left and positive values when it’s moved to the right, so we’ll just subtract 128 from the input value. We can do that by extending our expression like this:
 ```
 1:30 input_state -128 add
 ```
@@ -39,13 +39,13 @@ Two things remain, first we should scale the output to a reasonable range. Throu
 ```
 Still with us? Let’s consider another example more briefly. Let’s say we want the D-pad on our game controller to also move the mouse cursor. We happen to know (from the "Monitor" tab) that the D-pad sends the usage code 1:39 with values between 0 and 7 when it’s pressed in some direction and a value outside this range (say, 8 or 15) when it’s in the neutral position. Here’s an expression that we could use for the "Cursor X" mapping:
 ```
-1:39 input_state 7 gt not 1:39 input_state 45 mul sin mul
+1:39 input_state_raw 7 gt not 1:39 input_state_raw 45 mul sin mul
 ```
-`1:39 input_state` fetches the input value. `7 gt` checks if it’s outside the valid range. `not` inverts that condition. If at this point we have a `1` on the stack, this means that the D-pad is being pressed in some direction. If we have a `0`, it means that it’s not. Then we fetch the input value again (we could use `dup` before the `7 gt`, but then we’d also need `swap` which we currently don’t have). The D-pad sends a 0 for North, 1 for North-East, 2 for East etc. So to get a value in degrees (0-360), we multiply the received value by 45 (`45 mul`). Trigonometry tells us that to get the horizontal axis part of the movement in a certain direction, we can use the sine function (`sin`). Now the stack is either `1` and a valid sine result or `0` and some garbage value that we’ll disregard by multiplying the two values (`mul`).
+`1:39 input_state_raw` fetches the input value as the device sends it. Here we need `input_state_raw` rather than `input_state`, because `input_state` would scale the 0-7 range to 0-255. `7 gt` checks if it’s outside the valid range. `not` inverts that condition. If at this point we have a `1` on the stack, this means that the D-pad is being pressed in some direction. If we have a `0`, it means that it’s not. Then we fetch the input value again (we could use `dup` before the `7 gt`, but then we’d also need `swap` which we currently don’t have). The D-pad sends a 0 for North, 1 for North-East, 2 for East etc. So to get a value in degrees (0-360), we multiply the received value by 45 (`45 mul`). Trigonometry tells us that to get the horizontal axis part of the movement in a certain direction, we can use the sine function (`sin`). Now the stack is either `1` and a valid sine result or `0` and some garbage value that we’ll disregard by multiplying the two values (`mul`).
 
 For the vertical axis the expression is almost the same, we just need to use cosine instead of sine and negate its output value:
 ```
-1:39 input_state 7 gt not 1:39 input_state 45 mul cos -1 mul mul
+1:39 input_state_raw 7 gt not 1:39 input_state_raw 45 mul cos -1 mul mul
 ```
 In this case we don’t do additional scaling because we’re happy with the way it is, but we could of course do that if we wanted to.
 
@@ -97,7 +97,7 @@ You can put `/* comments */` in expressions. They are saved to the device along 
 
 ## Tips and tricks
 
-Use `input_state` to fetch the state of relative usages like a mouse axis and non-binary absolute usages like a D-pad or an analog stick or trigger. Use `input_state_binary` to fetch the state of binary absolute usages (buttons). (With several devices plugged in, `input_state` also gives 0 or 1 for buttons.)
+Use `input_state` to fetch the state of inputs. It gives buttons as 0 or 1, relative usages like a mouse axis as they are, and absolute usages like an analog stick or trigger scaled to 0-255. Use `input_state_raw` when you need the value the device sends rather than the scaled one: for a hat switch (D-pad), whose values are directions, or for a 16-bit stick when 0-255 isn't precise enough. The Monitor tab shows the values the device sends.
 
 Mice and game controllers use some of the same usage codes, like 1:30 for the X axis. To fetch only the game controller's, put its top-level collection in front of the usage code (see `1:5:1:30` below), the same way the input of a mapping can be given with the collection the Monitor shows. HID Remapper's own usage codes (expressions, registers, GPIO pins, D-pad directions and so on) are in a collection of their own, fff0:1, so `fff5:1` and `fff0:1:fff5:1` are the same register.
 
@@ -121,12 +121,12 @@ Here's a list of all operations that can be used in an expression. Each operatio
 | `12345` | | 12345 | Puts the value on the stack. |
 | `12:34` | | 0x00120034 | Puts the usage code (usage page:usage ID, in hex) on the stack as is, without the x1000 scaling. A usage code can also say which top-level collection the input is in, collection page:collection ID:usage page:usage ID, like `1:5:1:30` for the X axis of a game pad (Game Pad is 1:5, Mouse 1:2, Joystick 1:4). The collection stays with the usage code on the stack (also after `dup`, `swap` or `ifte`), and `input_state` etc. then only fetch the input from devices' inputs in that collection. The result of a calculation has no collection, and neither does a value from a register. The usage codes the Monitor tab shows are in this form. |
 | `0x00120034` | | 0x00120034 | Puts the value on the stack as is, without the x1000 scaling. Works for usage codes too (older configs have them in this form), and 16 hex digits are the top-level collection followed by the usage, like `0x0001000500010030`. |
-| `input_state` | _usage_ | state of _usage_ input | |
-| `input_state_binary` | _usage_ | state of _usage_ input | Use for buttons. |
-| `input_state_scaled` | _usage_ | state of _usage_ input | Scaled to 0-255 range for non-binary absolute usages. |
-| `prev_input_state` | _usage_ | previous state of _usage_ input | |
-| `prev_input_state_binary` | _usage_ | previous state of _usage_ input | Use for buttons. |
-| `prev_input_state_scaled` | _usage_ | previous state of _usage_ input | Scaled to 0-255 range for non-binary absolute usages. |
+| `input_state` | _usage_ | state of _usage_ input | Scaled to 0-255 range for non-binary absolute usages. |
+| `input_state_raw` | _usage_ | state of _usage_ input | As the device sends it. |
+| `input_state_binary` | _usage_ | state of _usage_ input | 1 if it's not zero, 0 otherwise. |
+| `prev_input_state` | _usage_ | previous state of _usage_ input | Scaled to 0-255 range for non-binary absolute usages. |
+| `prev_input_state_raw` | _usage_ | previous state of _usage_ input | As the device sends it. |
+| `prev_input_state_binary` | _usage_ | previous state of _usage_ input | 1 if it's not zero, 0 otherwise. |
 | `add` | _x_, _y_ | _x + y_ | |
 | `sub` | _x_, _y_ | _x - y_ | |
 | `mul` | _x_, _y_ | _x * y_ | |

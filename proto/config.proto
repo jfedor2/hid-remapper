@@ -247,7 +247,7 @@ enum Feature {
 enum ExprOp {
     PUSH = 0;
     PUSH_HEX = 1;  // a value as is; the tool writes it in hex (0x00090001)
-    INPUT_STATE = 2;
+    INPUT_STATE_RAW = 2;
     ADD = 3;
     MUL = 4;
     EQ = 5;
@@ -272,7 +272,7 @@ enum ExprOp {
     BITWISE_OR = 24;
     BITWISE_AND = 25;
     BITWISE_NOT = 26;
-    PREV_INPUT_STATE = 27;
+    PREV_INPUT_STATE_RAW = 27;
     PREV_INPUT_STATE_BINARY = 28;
     STORE = 29;
     RECALL = 30;
@@ -296,8 +296,8 @@ enum ExprOp {
     TIME_SEC = 48;
     LT = 49;
     PLUGGED_IN = 50;
-    INPUT_STATE_SCALED = 51;
-    PREV_INPUT_STATE_SCALED = 52;
+    INPUT_STATE = 51;
+    PREV_INPUT_STATE = 52;
     DEADZONE = 53;
     DEADZONE2 = 54;
     PUSH_USAGE = 55;  // a usage as is; the tool writes it as 9:1

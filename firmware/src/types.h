@@ -91,7 +91,7 @@ struct usage_usage_def_t {
 enum class Op : int8_t {
     PUSH = 0,
     PUSH_HEX = 1,  // a value as is, written in hex (usages in older configs)
-    INPUT_STATE = 2,
+    INPUT_STATE_RAW = 2,
     ADD = 3,
     MUL = 4,
     EQ = 5,
@@ -116,7 +116,7 @@ enum class Op : int8_t {
     BITWISE_OR = 24,
     BITWISE_AND = 25,
     BITWISE_NOT = 26,
-    PREV_INPUT_STATE = 27,
+    PREV_INPUT_STATE_RAW = 27,
     PREV_INPUT_STATE_BINARY = 28,
     STORE = 29,
     RECALL = 30,
@@ -140,8 +140,8 @@ enum class Op : int8_t {
     TIME_SEC = 48,
     LT = 49,
     PLUGGED_IN = 50,
-    INPUT_STATE_SCALED = 51,
-    PREV_INPUT_STATE_SCALED = 52,
+    INPUT_STATE = 51,
+    PREV_INPUT_STATE = 52,
     DEADZONE = 53,
     DEADZONE2 = 54,
     PUSH_USAGE = 55,  // a usage, as is

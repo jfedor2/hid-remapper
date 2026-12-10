@@ -378,7 +378,7 @@ bool is_expr_valid(uint16_t expr, uint16_t& nregisters) {
                 on_stack++;
                 break;
             case Op::NOT:
-            case Op::INPUT_STATE:
+            case Op::INPUT_STATE_RAW:
             case Op::INPUT_STATE_BINARY:
             case Op::ABS:
             case Op::SIN:
@@ -388,15 +388,15 @@ bool is_expr_valid(uint16_t expr, uint16_t& nregisters) {
             case Op::TAP_STATE:
             case Op::HOLD_STATE:
             case Op::BITWISE_NOT:
-            case Op::PREV_INPUT_STATE:
+            case Op::PREV_INPUT_STATE_RAW:
             case Op::PREV_INPUT_STATE_BINARY:
             case Op::RECALL:
             case Op::SQRT:
             case Op::ROUND:
             case Op::INPUT_STATE_FP32:
             case Op::PREV_INPUT_STATE_FP32:
-            case Op::INPUT_STATE_SCALED:
-            case Op::PREV_INPUT_STATE_SCALED:
+            case Op::INPUT_STATE:
+            case Op::PREV_INPUT_STATE:
             case Op::SIGN:
                 if (on_stack < 1) {
                     return false;
@@ -1296,7 +1296,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
                 stack[++ptr] = elem.val;
                 stack[ptr].tlc = elem.tlc;
                 break;
-            case Op::INPUT_STATE:
+            case Op::INPUT_STATE_RAW:
                 if (elem.input == NULL) {
                     elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
                 }
@@ -1399,7 +1399,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
             case Op::BITWISE_NOT:
                 stack[ptr] = ~stack[ptr];
                 break;
-            case Op::PREV_INPUT_STATE:
+            case Op::PREV_INPUT_STATE_RAW:
                 if (elem.input == NULL) {
                     elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
                 }
@@ -1534,13 +1534,13 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool auto_repeat) {
             case Op::PLUGGED_IN:
                 stack[++ptr] = 1000 * any_device_on(port_register);
                 break;
-            case Op::INPUT_STATE_SCALED:
+            case Op::INPUT_STATE:
                 if (elem.input == NULL) {
                     elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
-            case Op::PREV_INPUT_STATE_SCALED:
+            case Op::PREV_INPUT_STATE:
                 if (elem.input == NULL) {
                     elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
                 }

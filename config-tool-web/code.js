@@ -61,7 +61,7 @@ const SET_MONITOR_ENABLED = 22;
 const ops = {
     "PUSH": 0,
     "PUSH_HEX": 1,
-    "INPUT_STATE": 2,
+    "INPUT_STATE_RAW": 2,
     "ADD": 3,
     "MUL": 4,
     "EQ": 5,
@@ -86,7 +86,7 @@ const ops = {
     "BITWISE_OR": 24,
     "BITWISE_AND": 25,
     "BITWISE_NOT": 26,
-    "PREV_INPUT_STATE": 27,
+    "PREV_INPUT_STATE_RAW": 27,
     "PREV_INPUT_STATE_BINARY": 28,
     "STORE": 29,
     "RECALL": 30,
@@ -110,8 +110,8 @@ const ops = {
     "TIME_SEC": 48,
     "LT": 49,
     "PLUGGED_IN": 50,
-    "INPUT_STATE_SCALED": 51,
-    "PREV_INPUT_STATE_SCALED": 52,
+    "INPUT_STATE": 51,
+    "PREV_INPUT_STATE": 52,
     "DEADZONE": 53,
     "DEADZONE2": 54,
     "PUSH_USAGE": 55,
@@ -854,6 +854,12 @@ function set_ui_state() {
         config['macros'] = config['macros'].map((macro) => macro.map((entry) => entry.map(as_target)));
         config['expressions'] = config['expressions'].map((expr) =>
             expr.replace(/(^|\s)(0x[0-9a-f]{1,8})(?=\s|$)/gi, (match, space, usage) => space + as_source(usage)));
+        // input_state was renamed input_state_raw and input_state_scaled took its name
+        // (likewise prev_input_state). Comments are left alone.
+        config['expressions'] = config['expressions'].map((expr) =>
+            expr.split(/(\/\*[\s\S]*?\*\/)/).map((part, i) => (i % 2) ? part :
+                part.replace(/(^|\s)(prev_input_state|input_state)(_scaled)?(?=\s|$)/gi,
+                    (match, space, op, scaled) => space + op + (scaled ? '' : '_raw'))).join(''));
     }
     if (config['version'] < CONFIG_VERSION) {
         config['version'] = CONFIG_VERSION;
