@@ -133,6 +133,10 @@ const opcodes = Object.fromEntries(Object.entries(ops).map(([key, value]) => [va
 const expr_re = /((?:\/\*.*?\*\/)?)((?:(?!\/\*).)*)/gs;
 
 let device = null;
+// A device with older firmware that we can only send to the bootloader. The rest of
+// the UI behaves as if nothing was connected.
+let outdated_device = null;
+let outdated_device_version = null;
 let device_info = null;
 const pb_types_promise = pbdev.pb_types;
 let source_modal = null;
@@ -249,6 +253,7 @@ async function open_device() {
     busy = true;
 
     clear_error();
+    outdated_device = null;
     let success = false;
 
     try {
@@ -263,6 +268,10 @@ async function open_device() {
             }
             success = device.opened;
             success &&= await check_device_version();
+            if (outdated_device_version !== null) {
+                outdated_device = device;
+                show_outdated_device_error();
+            }
             if (success) {
                 device.addEventListener('inputreport', input_report_received);
                 await set_monitor_enabled(monitor_enabled);
@@ -1156,16 +1165,16 @@ function file_uploaded() {
     document.getElementById("file_input").value = '';
 }
 
-// Legacy config protocol, only used to tell older firmware to use an older
-// version of the config tool.
-async function send_legacy_command(command, version) {
+// Legacy config protocol, only used to recognize older firmware and to send it
+// to the bootloader.
+async function send_legacy_command(command, version, dev = device) {
     let buffer = new ArrayBuffer(CONFIG_SIZE);
     let dataview = new DataView(buffer);
     dataview.setUint8(0, version);
     dataview.setUint8(1, command);
     dataview.setUint32(CONFIG_SIZE - 4, crc32(dataview, CONFIG_SIZE - 4), true);
 
-    await device.sendFeatureReport(REPORT_ID_CONFIG, buffer);
+    await dev.sendFeatureReport(REPORT_ID_CONFIG, buffer);
 }
 
 async function read_legacy_response_version() {
@@ -1230,7 +1239,9 @@ function check_json_version(config_version) {
     }
 }
 
+// Sets outdated_device_version if it's older firmware that knows the legacy config protocol.
 async function check_device_version() {
+    outdated_device_version = null;
     // Firmware with the protobuf config protocol answers this. Older firmware
     // doesn't (or the browser refuses to send a report this long to it).
     let response = null;
@@ -1258,16 +1269,33 @@ async function check_device_version() {
         await send_legacy_command(GET_CONFIG, version);
         const received_version = await read_legacy_response_version();
         if (received_version == version) {
-            display_error_html('<p>Incompatible version (' + version + ').</p>' +
-                '<p>Please consider upgrading your HID Remapper firmware to the <a href="https://github.com/jfedor2/hid-remapper/releases/latest">latest version</a>.</p>' +
-                '<p>Alternatively, click <a href="v' + version + '/">here</a> for an older version of the configuration tool that should be compatible with your device.</p>' +
-                '<p class="mb-0">(You can also use the older version of the configuration tool to put your HID Remapper in firmware flashing mode and upgrade the firmware.)</p>');
+            outdated_device_version = version;
             return false;
         }
     }
 
     display_error_html('<p>Incompatible version.</p><p class="mb-0">You might have a newer version of the firmware on your HID Remapper than this configuration tool was made for.</p>');
     return false;
+}
+
+function show_outdated_device_error() {
+    const version = outdated_device_version;
+    display_error_html('<p>Incompatible version (' + version + ').</p>' +
+        '<p>Please consider upgrading your HID Remapper firmware to the <a href="https://github.com/jfedor2/hid-remapper/releases/latest">latest version</a>.</p>' +
+        '<p>You can click "Flash firmware" below to put your device in firmware flashing mode. Please note if your mouse or keyboard are plugged into this device then they will stop working until you complete the upgrade.</p>' +
+        '<p>If you don\'t want to update the firmware at this time, click <a href="v' + version + '/">here</a> for an older version of the configuration tool that should be compatible with your device.</p>' +
+        '<button id="flash_outdated_firmware" type="button" class="btn btn-primary">Flash firmware</button>');
+    document.getElementById("flash_outdated_firmware").addEventListener("click", flash_outdated_firmware);
+}
+
+async function flash_outdated_firmware() {
+    if ((outdated_device == null) || busy) {
+        return;
+    }
+    const dev = outdated_device;
+    outdated_device = null;
+    display_error("HID Remapper should now be in firmware flashing mode. Copy UF2 file to the drive that appeared. If you don't want to flash new firmware at this time, just unplug and replug the device.");
+    await send_legacy_command(RESET_INTO_BOOTSEL, outdated_device_version, dev);
 }
 
 function clear_children(element) {
@@ -1893,6 +1921,13 @@ function hid_on_disconnect(event) {
     if (event.device === device) {
         device = null;
         device_buttons_set_disabled_state(true);
+    }
+    if (event.device === outdated_device) {
+        outdated_device = null;
+        const button = document.getElementById("flash_outdated_firmware");
+        if (button != null) {
+            button.disabled = true;
+        }
     }
 }
 
