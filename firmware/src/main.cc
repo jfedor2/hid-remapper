@@ -245,6 +245,7 @@ int main() {
             read_adc();
 #endif
             process_mapping();
+            config_pb_mapping_processed();
             write_gpio();
 #ifdef MCP4651_ENABLED
             mcp4651_write();
@@ -263,6 +264,7 @@ int main() {
         if (config_updated) {
             set_mapping_from_config();
             config_updated = false;
+            config_pb_mappings_set();
         }
         if (set_gpio_dir_pending && !suspended) {
             set_gpio_dir();

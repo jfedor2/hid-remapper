@@ -34,8 +34,8 @@ Everything else is a blob transfer. A blob id selects what's transferred: `0` = 
 | `READ_CHUNK` | 31 | `u32 offset` | `u8 data[59]` (the tool trims the last chunk using `length`); no response if the offset is past the end |
 | `WRITE_BEGIN` | 32 | `u8 blob_id, u32 length` | `u8 status` |
 | `WRITE_CHUNK` | 33 | `u32 offset, u8 len, u8 data[52]` | `u8 status` |
-| `WRITE_COMMIT` | 34 | `u32 crc32, u8 flags` (bit 0: persist) | `u8 status` |
-| `PERSIST` | 35 | | `u8 status` |
+| `WRITE_COMMIT` | 34 | `u32 crc32, u8 flags` (bit 0: persist) | `u8 status`, possibly late (see below) |
+| `PERSIST` | 35 | | `u8 status`, possibly late (see below) |
 | `REBOOT` | 36 | | none (the device restarts after about 100 ms) |
 | `SET_REGISTERS` | 37 | up to 9 × `u16 register, i32 value` | none |
 
@@ -45,6 +45,7 @@ All values are little-endian. Action commands have no response.
 - `DeviceInfo` is encoded into a 2 KB RAM buffer at `READ_BEGIN(1)`. If the usage lists don't fit, they're cut short and `usage_lists_truncated` is set. It also lists the connected devices (port and VID:PID); the web config tool shows them at the top of the monitor tab and polls `DeviceInfo` every 2 s while that tab is open.
 - `HardwareConfig` (blob id 2) is only in builds that support it (`FEATURE_HARDWARE_CONFIG`); others answer BAD_BLOB_ID.
 - `SET_REGISTERS` lets the host change registers while the config runs, for example to switch layers depending on the application in focus. Registers are numbered from 1, and an entry with register 0 is skipped. Values are as expressions see them, so 1000 is 1. Registers the running config doesn't use (see `DeviceInfo.max_registers` for the limit) are ignored. The values aren't stored: they're cleared when a config is applied, and at boot.
+- **Late answers:** a response can be empty (no data) when the device hasn't got one yet. The host then reads the response again, without sending the command again: the device keeps the command until it has given a real answer. The tools try 10 times, starting with a 2 ms wait and doubling it each time, so about 2 s in all. On nRF any command can answer late, because commands are handled in the main loop, not in the USB callback. On every platform, a successful `WRITE_COMMIT` answers only after the new config has been through `set_mapping_from_config()` and the first `process_mapping()`, and so does a `PERSIST` that arrives before that.
 - `WRITE_CHUNK` offsets must be sequential, which is what lets the firmware program flash as the data arrives (see below).
 
 ## Custom descriptor
@@ -94,9 +95,10 @@ A slot is valid only if its header page has been programmed and both CRCs match.
 Flash itself is the staging buffer, and the running config always lives in one of the two slots:
 
 - **Write:** `WRITE_BEGIN` picks the slot that doesn't hold the persisted config. Call it the target slot. `WRITE_CHUNK` data collects in a 256-byte page buffer and is programmed into the target slot one page at a time, starting at page 1. Each 4 KB sector is erased the first time the data reaches it. The header page stays erased, so the target slot is invalid during the whole transfer.
-- **Commit:** `WRITE_COMMIT` computes the CRC by reading the data back from the memory-mapped flash, then decodes it with nanopb directly from there into a copy of the config. If that validates, the firmware swaps it in, calls `set_mapping_from_config()`, and makes the target slot the running slot. Then:
-  - **with the persist flag:** program the header page with `sequence = persisted sequence + 1`. The target slot becomes the persisted slot as well, and the one it replaced becomes the next write's target.
+- **Commit:** `WRITE_COMMIT` computes the CRC by reading the data back from the memory-mapped flash, then decodes it with nanopb directly from there into a copy of the config. If that validates, the firmware swaps it in and makes the target slot the running slot. The main loop then calls `set_mapping_from_config()`, and once that and the first `process_mapping()` have run with the new config, the firmware answers the command. Then:
+  - **with the persist flag:** before answering, program the header page with `sequence = persisted sequence + 1`. The target slot becomes the persisted slot as well, and the one it replaced becomes the next write's target.
   - **without it:** leave the header page erased. The running config lives in an unpersisted slot, and the next boot ignores it and loads the persisted one.
+- **A crash** before the answer leaves the new config's header unprogrammed, so after a restart the previous config loads.
 - **`PERSIST`:** programs the header of the running slot, if that slot isn't persisted yet. The header page is erased, so it's a single page program with no erase and no retransfer.
 - **Read:** `READ_BEGIN(0)` returns the length and CRC of the running slot, and `READ_CHUNK` reads straight from flash. So tools get back exactly what was written, including what the firmware skips when it decodes the config (comments in expressions).
 

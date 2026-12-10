@@ -53,6 +53,15 @@ enum class Status : uint8_t {
 
 static Status status = Status::UNKNOWN;
 
+// A WRITE_COMMIT or PERSIST waiting for set_mapping_from_config() (see
+// config_pb_mapping_processed()). Until then it has no response, the host retries.
+static bool response_pending = false;
+// The running config is to be persisted once set_mapping_from_config() and
+// then process_mapping() have run with it.
+static bool persist_pending = false;
+// set_mapping_from_config() has run, process_mapping() hasn't yet.
+static bool mappings_set = false;
+
 static const uint8_t* read_data = nullptr;
 static uint32_t read_length = 0;
 static uint32_t read_crc = 0;
@@ -339,9 +348,32 @@ static void write_commit(uint32_t crc, uint8_t flags) {
         return;
     }
 
-    status = from_storage(slots.commit(flags & 0x01));
+    // Not persisted yet: if set_mapping_from_config() crashes with it, the
+    // previous config loads after a restart.
+    status = from_storage(slots.commit(false));
+    persist_pending = (status == Status::OK) && (flags & 0x01);
+    response_pending = true;
     config_updated = true;
     reset_state();
+}
+
+void config_pb_mappings_set() {
+    if (response_pending) {
+        mappings_set = true;
+    }
+}
+
+bool config_pb_mapping_processed() {
+    if (!mappings_set) {
+        return false;
+    }
+    mappings_set = false;
+    if (persist_pending) {
+        status = from_storage(config_slots().persist_running());
+        persist_pending = false;
+    }
+    response_pending = false;
+    return true;
 }
 
 bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
@@ -388,7 +420,14 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data) {
             return true;
 
         case ConfigCommand::PERSIST:
-            status = from_storage(config_slots().persist_running());
+            if (config_updated) {
+                // the running config hasn't been through set_mapping_from_config() yet
+                status = Status::OK;
+                persist_pending = true;
+                response_pending = true;
+            } else {
+                status = from_storage(config_slots().persist_running());
+            }
             return true;
 
         case ConfigCommand::SET_REGISTERS:
@@ -449,6 +488,9 @@ uint16_t config_pb_fill_response(ConfigCommand command, uint8_t* buffer, uint16_
         case ConfigCommand::WRITE_CHUNK:
         case ConfigCommand::WRITE_COMMIT:
         case ConfigCommand::PERSIST:
+            if (response_pending) {
+                return 0;
+            }
             buffer[0] = (uint8_t) status;
             break;
         default:

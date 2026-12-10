@@ -809,7 +809,10 @@ uint16_t handle_get_report1(uint8_t report_id, uint8_t* buffer, uint16_t reqlen)
     }
     if (last_config_command_pb) {
         uint16_t len = config_pb_fill_response(last_config_command, buffer, reqlen);
-        last_config_command = ConfigCommand::NO_COMMAND;
+        // No response yet (see config_pb_mapping_processed()): the host asks again.
+        if (len != 0) {
+            last_config_command = ConfigCommand::NO_COMMAND;
+        }
         return len;
     }
     // Legacy config tools: only GET_CONFIG is answered, with a version none

@@ -1378,6 +1378,10 @@ int main() {
         }
         if (atomic_test_and_clear_bit(tick_pending, 0)) {
             process_mapping();
+            if (config_pb_mapping_processed()) {
+                // the response that wasn't ready when the command came
+                get_report_response_pending = true;
+            }
             process_pending = false;
         }
         if (!k_sem_take(&usb_sem0, K_NO_WAIT)) {
@@ -1431,6 +1435,7 @@ int main() {
         if (config_updated) {
             set_mapping_from_config();
             config_updated = false;
+            config_pb_mappings_set();
         }
 
         if (their_descriptor_updated) {

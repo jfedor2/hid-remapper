@@ -1102,6 +1102,7 @@ int main() {
                 activity_led_on();
             }
             process_mapping();
+            config_pb_mapping_processed();
             write_gpio();
             report_processing_pending = false;
         }
@@ -1120,6 +1121,7 @@ int main() {
         if (config_updated) {
             set_mapping_from_config();
             config_updated = false;
+            config_pb_mappings_set();
         }
         if (set_gpio_dir_pending && !suspended) {
             set_gpio_dir();

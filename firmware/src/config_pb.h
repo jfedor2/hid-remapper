@@ -42,5 +42,12 @@ bool config_pb_handle_command(ConfigCommand command, const uint8_t* data);
 bool config_pb_is_action_command(ConfigCommand command);
 // Response to the last command, as a whole report. 0 if there is none.
 uint16_t config_pb_fill_response(ConfigCommand command, uint8_t* buffer, uint16_t reqlen);
+// The main loop calls these after set_mapping_from_config() and after
+// process_mapping(). A config the host wrote is only persisted (and the
+// command answered) once both have run with it, so that one that crashes us
+// there never makes it to flash.
+void config_pb_mappings_set();
+// Returns true if that answered a command (the response is ready now).
+bool config_pb_mapping_processed();
 
 #endif
