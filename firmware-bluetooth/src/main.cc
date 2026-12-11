@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <inttypes.h>
 #include <stddef.h>
 
 #include <bluetooth/gatt_dm.h>
@@ -371,10 +372,10 @@ static void patch_broken_uuids(struct bt_gatt_dm* dm) {
                 }
             }
             if (needs_fix) {
-                bt_uuid_to_str(attr->uuid, str1, sizeof(str2));
+                bt_uuid_to_str(attr->uuid, str1, sizeof(str1));
                 *((bt_uuid_16*) attr->uuid) = {
                     .uuid = { BT_UUID_TYPE_16 },
-                    .val = (BT_UUID_128(attr->uuid)->val[13] << 8 | BT_UUID_128(attr->uuid)->val[12])
+                    .val = (uint16_t) (BT_UUID_128(attr->uuid)->val[13] << 8 | BT_UUID_128(attr->uuid)->val[12])
                 };
                 bt_uuid_to_str(attr->uuid, str2, sizeof(str2));
                 LOG_INF("%s -> %s", str1, str2);
@@ -1212,7 +1213,7 @@ static void bt_init() {
 static uint8_t* legacy_config = nullptr;
 
 static int remapper_settings_set(const char* name, size_t len, settings_read_cb read_cb, void* cb_arg) {
-    LOG_INF("len=%d", len);
+    LOG_INF("len=%zu", len);
 
     if (len != PERSISTED_CONFIG_SIZE) {
         return -EINVAL;

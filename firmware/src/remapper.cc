@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1263,7 +1264,7 @@ void set_mapping_from_config() {
                 .data = &dpad_state,
                 .len = sizeof(dpad_state),
                 .size = 1,
-                .bitpos = (uint16_t) ((target & 0xFFFF) - 1) & 0x03,
+                .bitpos = (uint16_t) (((target & 0xFFFF) - 1) & 0x03),
             });
         } else if (is_ours(target, target_tlc, REGISTER_USAGE_PAGE)) {
             uint16_t number = target & 0xFFFF;
@@ -1971,8 +1972,8 @@ void process_mapping() {
                 for (auto const& out_usage_def : rev_map.our_usages) {
                     if (out_usage_def.array_count == 0) {
                         uint32_t effective_value = value;
-                        if ((out_usage_def.size < 32) && (effective_value > ((1 << out_usage_def.size) - 1))) {
-                            effective_value = (1 << out_usage_def.size) - 1;
+                        if ((out_usage_def.size < 32) && (effective_value > ((1u << out_usage_def.size) - 1))) {
+                            effective_value = (1u << out_usage_def.size) - 1;
                         }
                         put_bits(out_usage_def.data, out_usage_def.len, out_usage_def.bitpos, out_usage_def.size, effective_value);
                     } else {  // array range
@@ -2280,12 +2281,16 @@ inline void read_input(const uint8_t* report, int len, uint32_t source_usage, co
 
 inline void read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, const std::vector<range_state_t>& range_states) {
     // is_array and !is_relative is implied
+    // Negative array indexes aren't supported (we'd have to sign-extend bits).
+    if (their_usage.logical_minimum < 0) {
+        return;
+    }
+    uint32_t logical_minimum = their_usage.logical_minimum;
     for (unsigned int i = 0; i < their_usage.count; i++) {
         uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
-        // XXX consider negative indexes
-        if ((bits >= their_usage.logical_minimum) &&
-            (bits <= their_usage.logical_minimum + their_usage.usage_maximum - source_usage)) {
-            uint32_t actual_usage = source_usage + bits - their_usage.logical_minimum;
+        if ((bits >= logical_minimum) &&
+            (bits <= logical_minimum + their_usage.usage_maximum - source_usage)) {
+            uint32_t actual_usage = source_usage + bits - logical_minimum;
             auto search = std::lower_bound(range_states.begin(), range_states.end(), actual_usage,
                 [](const range_state_t& a, uint32_t usage) { return a.usage < usage; });
             if ((search != range_states.end()) && (search->usage == actual_usage)) {
@@ -2347,12 +2352,16 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
 
 inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint16_t port) {
     // is_array and !is_relative is implied
+    // Negative array indexes aren't supported (we'd have to sign-extend bits).
+    if (their_usage.logical_minimum < 0) {
+        return;
+    }
+    uint32_t logical_minimum = their_usage.logical_minimum;
     for (unsigned int i = 0; i < their_usage.count; i++) {
         uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
-        // XXX consider negative indexes
-        if ((bits >= their_usage.logical_minimum) &&
-            (bits <= their_usage.logical_minimum + their_usage.usage_maximum - source_usage)) {
-            uint32_t actual_usage = source_usage + bits - their_usage.logical_minimum;
+        if ((bits >= logical_minimum) &&
+            (bits <= logical_minimum + their_usage.usage_maximum - source_usage)) {
+            uint32_t actual_usage = source_usage + bits - logical_minimum;
             // for array range inputs, "key-up" events (value=0) don't show up in the monitor
             if (monitor_enabled && ((actual_usage & 0xFFFF) != 0)) {
                 monitor_usage(actual_usage, 1, port, their_usage.tlc);
@@ -3060,7 +3069,7 @@ void parse_our_descriptor() {
 }
 
 void print_stats() {
-    printf("%lu %lu %lu\n", reports_received, reports_sent, processing_time);
+    printf("%" PRIu32 " %" PRIu32 " %" PRIu32 "\n", reports_received, reports_sent, processing_time);
     reports_received = 0;
     reports_sent = 0;
     processing_time = 0;
