@@ -22,9 +22,23 @@ void send_b_init() {
     serial_write((uint8_t*) &msg, sizeof(msg));
 }
 
+// B's USB host controller only sends SOFs while a device is connected, so when none have
+// come for this long, we generate the ticks ourselves.
+#define SOF_TIMEOUT_US 3000
+
+static volatile uint32_t last_sof_us = 0;
+static repeating_timer_t fallback_tick_timer;
+
 static int64_t tick_timer_callback(alarm_id_t id, void* user_data) {
     set_tick_pending();
     return 0;
+}
+
+static bool fallback_tick_timer_callback(repeating_timer_t* timer) {
+    if (time_us_32() - last_sof_us > SOF_TIMEOUT_US) {
+        set_tick_pending();
+    }
+    return true;
 }
 
 bool serial_callback(const uint8_t* data, uint16_t len) {
@@ -51,6 +65,7 @@ bool serial_callback(const uint8_t* data, uint16_t len) {
             send_b_init();
             break;
         case DualCommand::START_OF_FRAME:
+            last_sof_us = time_us_32();
             add_alarm_in_us(300, tick_timer_callback, NULL, true);
             break;
         case DualCommand::GET_FEATURE_RESPONSE: {
@@ -93,6 +108,7 @@ void extra_init() {
     // over: it asks for B_INIT and sends DEVICE_CONNECTED for everything it finds.
     restart_t msg;
     serial_write((uint8_t*) &msg, sizeof(msg));
+    add_repeating_timer_us(-1000, fallback_tick_timer_callback, NULL, &fallback_tick_timer);
 }
 
 uint32_t get_gpio_valid_pins_mask() {
