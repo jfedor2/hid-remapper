@@ -9,6 +9,38 @@ SECTIONS
         /* nanopb is only called from the above, to read and write the config */
         CMakeFiles/remapper.dir/nanopb/*.o(.text* .rodata*)
         CMakeFiles/remapper.dir/proto_gen/*.o(.rodata*)
+        /* constants only read from the main loop */
+        CMakeFiles/remapper.dir/src/quirks.cc.o(.rodata*)
+        CMakeFiles/remapper.dir/src/descriptor_parser.cc.o(.rodata*)
+        . = ALIGN(4);
+        /*
+         * Library code and data that interrupt handlers don't use also stays in
+         * flash, to leave more RAM free. Interrupts stay enabled while we write
+         * the config to flash, so nothing they use can be added here.
+         * (panic() uses printf, so if we panic during a flash write, the message is lost.)
+         */
+        *pico_printf/printf.c.o(.text* .rodata*)
+        *pico_stdio/stdio.c.o(.text* .rodata*)
+        *pico_stdio_uart/stdio_uart.c.o(.text* .rodata*)
+        *hardware_clocks/clocks.c.o(.text* .rodata*)
+        *pico_runtime_init/*.o(.text* .rodata*)
+        *pico_runtime/*.o(.text* .rodata*)
+        *hardware_claim/claim.c.o(.text* .rodata*)
+        *hardware_pll/*.o(.text* .rodata*)
+        *hardware_xosc/*.o(.text* .rodata*)
+        *pico_unique_id/*.o(.text* .rodata*)
+        *libstdc++*.a:*(.text* .rodata*)
+        *libsupc++*.a:*(.text* .rodata*)
+        *libgcc.a:unwind-arm.o(.text* .rodata*)
+        *libgcc.a:libunwind.o(.text* .rodata*)
+        *libgcc.a:pr-support.o(.text* .rodata*)
+        *libg.a:libc_a-signal.o(.text* .rodata*)
+        *libg.a:libc_a-signalr.o(.text* .rodata*)
+        *libg.a:libc_a-strtoul.o(.text* .rodata*)
+        *libg.a:libc_a-getenv*.o(.text* .rodata*)
+        *libg.a:libc_a-abort.o(.text* .rodata*)
+        *libg.a:libc_a-sysconf.o(.text* .rodata*)
+        *libg.a:libc_a-ctype_.o(.text* .rodata*)
         . = ALIGN(4);
     } > TEXT_STORE
 }
