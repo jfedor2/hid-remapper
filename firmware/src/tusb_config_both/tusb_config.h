@@ -29,6 +29,8 @@
 #define CFG_TUH_MIDI 4
 
 #define CFG_TUH_DEVICE_MAX 16
+// interface numbers have to be lower than this, otherwise the whole device fails to mount
+#define CFG_TUH_INTERFACE_MAX 16
 
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
