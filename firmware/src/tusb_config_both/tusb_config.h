@@ -26,7 +26,7 @@
 #define CFG_TUH_HID 16
 #define CFG_TUH_MSC 0
 #define CFG_TUH_VENDOR 0
-#define CFG_TUH_MIDI 16
+#define CFG_TUH_MIDI 4
 
 #define CFG_TUH_DEVICE_MAX 16
 
