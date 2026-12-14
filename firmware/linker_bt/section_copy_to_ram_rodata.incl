@@ -10,6 +10,9 @@ SECTIONS
         . = ALIGN(4);
         /* HID Remapper's own code and constant data stay in flash, only library and SDK code is copied to RAM */
         CMakeFiles/remapper_bt.dir/src/*.o(.text* .rodata*)
+        /* nanopb is only called from the above, to read and write the config */
+        CMakeFiles/remapper_bt.dir/nanopb/*.o(.text* .rodata*)
+        CMakeFiles/remapper_bt.dir/proto_gen/*.o(.rodata*)
         . = ALIGN(4);
         /*
          * Library code and data that isn't on the per-report path also stays in
