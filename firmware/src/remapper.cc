@@ -217,7 +217,15 @@ public:
     }
 };
 input_lists_t input_lists;
-std::vector<int32_t*> input_refs;
+
+// The states each list reads (offset/count in input_list_t), as input_state indexes.
+#ifndef INPUT_REFS_MAX
+#define INPUT_REFS_MAX 2048
+#endif
+static_assert(2 * MAX_INPUT_STATES <= UINT16_MAX);
+static_assert(INPUT_REFS_MAX <= UINT16_MAX);
+uint16_t input_refs[INPUT_REFS_MAX];
+uint16_t ninput_refs = 0;
 
 // What expressions read for tap/hold/sticky states of inputs that don't have them (an empty list).
 static const input_list_t no_derived_input;
@@ -777,10 +785,14 @@ static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, 
         if (state == NULL) {
             return NULL;
         }
-        // Lists hold offsets, so input_refs can grow here; the next rebuild keeps this item.
-        list.offset = input_refs.size();
+        if (ninput_refs >= INPUT_REFS_MAX) {
+            free_state_slot(state);
+            return NULL;
+        }
+        // The next rebuild keeps this item.
+        list.offset = ninput_refs;
         list.count = 1;
-        input_refs.push_back(state);
+        input_refs[ninput_refs++] = state - input_state;
     } else {
         list.neutral = default_neutral(usage);
         list.merge = default_merge(usage);
@@ -816,30 +828,31 @@ inline int32_t* get_state_ptr(uint32_t usage, uint16_t port, bool raw = false, D
         return NULL;
     }
     const input_list_t* list = get_input_list(usage, port, raw, false, derived, tlc);
-    return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset] : NULL;
+    return ((list != NULL) && (list->count == 1)) ? input_state + input_refs[list->offset] : NULL;
 }
 
 // The input's value: with several devices that have it, merged as the list says;
 // with none, neutral. prev = PREV_STATE_OFFSET gives the value from the previous frame.
 static inline int32_t input_value(const input_list_t* list, uint32_t prev = 0) {
-    int32_t* const* state = input_refs.data() + list->offset;
+    const int32_t* states = input_state + prev;
+    const uint16_t* state = input_refs + list->offset;
     if (list->count == 1) {
-        return state[0][prev];
+        return states[state[0]];
     }
     if (list->count == 0) {
         return list->neutral;
     }
     switch (list->merge) {
         case Merge::MAX: {
-            int32_t value = state[0][prev];
+            int32_t value = states[state[0]];
             for (uint16_t i = 1; i < list->count; i++) {
-                value = std::max(value, state[i][prev]);
+                value = std::max(value, states[state[i]]);
             }
             return value;
         }
         case Merge::ANY:
             for (uint16_t i = 0; i < list->count; i++) {
-                if (state[i][prev] != 0) {
+                if (states[state[i]] != 0) {
                     return 1;
                 }
             }
@@ -847,7 +860,7 @@ static inline int32_t input_value(const input_list_t* list, uint32_t prev = 0) {
         default: {
             int32_t value = list->neutral;
             for (uint16_t i = 0; i < list->count; i++) {
-                value += state[i][prev] - list->neutral;
+                value += states[state[i]] - list->neutral;
             }
             return value;
         }
@@ -856,7 +869,7 @@ static inline int32_t input_value(const input_list_t* list, uint32_t prev = 0) {
 
 // For 32-bit float inputs, which can't be added up: the first device's value.
 static inline float input_float(const input_list_t* list, uint32_t prev = 0) {
-    int32_t bits = (list->count > 0) ? input_refs[list->offset][prev] : 0;
+    int32_t bits = (list->count > 0) ? input_state[input_refs[list->offset] + prev] : 0;
     float value;
     memcpy(&value, &bits, sizeof(value));
     return value;
@@ -1066,7 +1079,7 @@ void set_mapping_from_config() {
     used_state_slots = 0;
     free_state_slots.clear();
     input_lists.clear();
-    input_refs.clear();
+    ninput_refs = 0;
     midi_states.clear();
     // The device interfaces' states go too, update_their_descriptor_derivates() makes new ones.
     std::vector<report_inputs_t>().swap(report_inputs);
@@ -3268,7 +3281,7 @@ void update_their_descriptor_derivates() {
     // Our own inputs keep their single state.
     for (auto& [key, list] : input_lists) {
         if (is_own_input(key) && (list.count == 1)) {
-            refs.push_back({ key_slot(0, input_refs[list.offset] - input_state), &list, 0, false, false });
+            refs.push_back({ key_slot(0, input_refs[list.offset]), &list, 0, false, false });
         }
     }
 
@@ -3296,11 +3309,14 @@ void update_their_descriptor_derivates() {
         list.neutral = is_own_input(key) ? 0 : default_neutral(key & 0xFFFFFFFF);
         list.merge = is_own_input(key) ? Merge::SUM : default_merge(key & 0xFFFFFFFF);
     }
-    std::vector<int32_t*>().swap(input_refs);  // so that there aren't two at the same time
-    input_refs.reserve(refs.size());
+    ninput_refs = 0;
     for (auto const& pending : refs) {
+        if (ninput_refs >= INPUT_REFS_MAX) {
+            printf("Too many inputs read, %lu ignored\n", (unsigned long) (refs.end() - &pending));
+            break;
+        }
         if (pending.list->count == 0) {
-            pending.list->offset = input_refs.size();
+            pending.list->offset = ninput_refs;
             // Devices whose inputs we add up should agree on this; if they don't, the first one wins.
             pending.list->neutral = pending.neutral_value();
             // Lists that only buttons feed are 0/1.
@@ -3310,7 +3326,7 @@ void update_their_descriptor_derivates() {
         } else if (!pending.binary && (pending.list->merge == Merge::ANY)) {
             pending.list->merge = Merge::SUM;
         }
-        input_refs.push_back(input_state + key_slot_slot(pending.key_slot));
+        input_refs[ninput_refs++] = key_slot_slot(pending.key_slot);
         pending.list->count++;
     }
 
