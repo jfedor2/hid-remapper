@@ -60,8 +60,14 @@ std::vector<reverse_mapping_t> reverse_mapping;
 std::vector<reverse_mapping_t> reverse_mapping_macros;
 std::vector<reverse_mapping_t> reverse_mapping_layers;
 
-std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_usages;  // report_id -> usage -> usage_def
-std::unordered_map<uint64_t, usage_def_t> our_usages_flat;  // our_usage_key() -> usage_def
+// Our own inputs (the usages in our input reports), packed and sorted by report ID and usage,
+// and the ones that aren't array ranges sorted by top-level collection and usage, for lookups.
+static packed_input_t our_inputs[OUR_INPUTS_MAX];
+static uint16_t nour_inputs = 0;
+static uint16_t our_input_order[OUR_INPUTS_MAX];
+static uint16_t nour_input_order = 0;
+// What find_our_usage() returns for the D-pad's directions when we have a hat switch.
+static const packed_input_t our_dpad_direction = { .tlc = REMAPPER_TLC };
 uint64_t our_tlcs = 0;  // bit mask of the top-level collections our usages are in
 bool have_dpad = false;
 usage_def_t our_dpad_usage;  // only valid if have_dpad is true
@@ -649,7 +655,7 @@ static inline bool is_ours(uint32_t usage, uint8_t tlc, uint32_t page) {
     return ((usage & 0xFFFF0000) == page) && (canonical_tlc(usage, tlc) == REMAPPER_TLC);
 }
 
-// What our_usages_flat and accumulated are keyed by.
+// What accumulated is keyed by.
 static inline uint64_t our_usage_key(uint8_t tlc, uint32_t usage) {
     return ((uint64_t) tlc << 32) | usage;
 }
@@ -894,9 +900,22 @@ static void validate_macros() {
 }
 
 // Our usage definition for a usage in a top-level collection, or NULL.
-static const usage_def_t* find_our_usage(uint8_t tlc, uint32_t usage) {
-    auto search = our_usages_flat.find(our_usage_key(tlc, usage));
-    return (search != our_usages_flat.end()) ? &search->second : NULL;
+static bool is_dpad_direction(uint32_t usage) {
+    return (usage == DPAD_USAGE_LEFT) || (usage == DPAD_USAGE_RIGHT) || (usage == DPAD_USAGE_UP) || (usage == DPAD_USAGE_DOWN);
+}
+
+static const packed_input_t* find_our_usage(uint8_t tlc, uint32_t usage) {
+    uint64_t key = our_usage_key(tlc, usage);
+    auto search = std::lower_bound(our_input_order, our_input_order + nour_input_order, key, [](uint16_t i, uint64_t key) {
+        return our_usage_key(our_inputs[i].tlc, our_inputs[i].usage) < key;
+    });
+    if ((search != our_input_order + nour_input_order) && (our_usage_key(our_inputs[*search].tlc, our_inputs[*search].usage) == key)) {
+        return &our_inputs[*search];
+    }
+    if (have_dpad && (tlc == REMAPPER_TLC) && is_dpad_direction(usage)) {
+        return &our_dpad_direction;
+    }
+    return NULL;
 }
 
 // Our array range that has a usage in a top-level collection, or NULL.
@@ -980,7 +999,7 @@ void set_mapping_from_config() {
     // All at once, because mapped_on_layers grows at the same time.
     size_t max_sources = config_mappings.size();
     if (unmapped_passthrough_layer_mask) {
-        max_sources += our_usages_flat.size();
+        max_sources += nour_input_order + (have_dpad ? 4 : 0);
         for (auto const& array_usage : our_array_range_usages) {
             max_sources += array_usage.usage_def.usage_maximum - array_usage.usage + 1;
         }
@@ -1175,8 +1194,15 @@ void set_mapping_from_config() {
             }
         };
 
-        for (auto const& [key, usage_def] : our_usages_flat) {
-            add_passthrough(usage_def.tlc, key & 0xFFFFFFFF);
+        for (uint16_t i = 0; i < nour_input_order; i++) {
+            add_passthrough(our_inputs[our_input_order[i]].tlc, our_inputs[our_input_order[i]].usage);
+        }
+        if (have_dpad) {
+            for (uint32_t dpad_usage : { DPAD_USAGE_LEFT, DPAD_USAGE_RIGHT, DPAD_USAGE_UP, DPAD_USAGE_DOWN }) {
+                if (find_our_usage(REMAPPER_TLC, dpad_usage) == &our_dpad_direction) {
+                    add_passthrough(REMAPPER_TLC, dpad_usage);
+                }
+            }
         }
 
         for (auto const& array_usage : our_array_range_usages) {
@@ -1324,9 +1350,9 @@ void set_mapping_from_config() {
                     });
                 }
             } else {
-                const usage_def_t* found = find_our_usage(target_tlc, target);
+                const packed_input_t* found = find_our_usage(target_tlc, target);
                 if (found != NULL) {
-                    const usage_def_t& our_usage = *found;
+                    const usage_def_t our_usage = unpack_input(*found);
                     our_report_t* our_report = find_our_report(our_usage.report_id);
                     if (our_report != nullptr) {
                         rev_map.our_usages.push_back((out_usage_def_t){
@@ -1369,8 +1395,10 @@ bool differ_on_absolute(const uint8_t* report1, const uint8_t* report2, const ou
 
 void aggregate_relative(uint8_t* prev_report, const uint8_t* report, const our_report_t& our_report) {
     uint16_t report_size = our_report.size;
-    for (auto const& [usage, usage_def] : our_usages[our_report.id]) {
-        if (usage_def.is_relative) {
+    auto first = std::lower_bound(our_inputs, our_inputs + nour_inputs, our_report.id, [](const packed_input_t& a, uint8_t id) { return a.report_id < id; });
+    for (auto input = first; (input != our_inputs + nour_inputs) && (input->report_id == our_report.id); input++) {
+        const packed_input_t& usage_def = *input;
+        if (usage_def.flags & DEVICE_INPUT_RELATIVE) {
             int32_t val1 = get_bits(report, report_size, usage_def.bitpos, usage_def.size);
             if (usage_def.logical_minimum < 0) {
                 if (val1 & (1 << (usage_def.size - 1))) {
@@ -2070,9 +2098,9 @@ void process_mapping() {
                         }
                         // we don't do RollOver
                     } else {
-                        const usage_def_t* found = find_our_usage(item.tlc, usage);
+                        const packed_input_t* found = find_our_usage(item.tlc, usage);
                         if (found != NULL) {
-                            const usage_def_t& our_usage = *found;
+                            const usage_def_t our_usage = unpack_input(*found);
                             our_report_t* our_report = find_our_report(our_usage.report_id);
                             if (our_usage.is_relative) {
                                 if (!frame.started) {
@@ -2118,7 +2146,11 @@ void process_mapping() {
         if (accumulated_val == 0) {
             continue;
         }
-        usage_def_t& our_usage = our_usages_flat[key];
+        const packed_input_t* found = find_our_usage(key >> 32, key & 0xFFFFFFFF);
+        if (found == NULL) {
+            continue;
+        }
+        const packed_input_t& our_usage = *found;
         our_report_t* our_report = find_our_report(our_usage.report_id);
         if (our_report == nullptr) {
             continue;
@@ -3114,14 +3146,15 @@ void update_their_descriptor_derivates() {
 }
 
 void parse_our_descriptor() {
+    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_usages;
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_feature_usages;
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_out_usages;
 
-    our_usages.clear();
+    nour_inputs = 0;
+    nour_input_order = 0;
     our_usages_rle.clear();
     device_inputs_erase(OUR_OUT_INTERFACE);
     has_report_id_theirs.erase(OUR_OUT_INTERFACE);
-    our_usages_flat.clear();
     our_tlcs = 0;
     our_array_range_usages.clear();
     have_dpad = false;
@@ -3168,14 +3201,10 @@ void parse_our_descriptor() {
         our_report_t* our_report = find_our_report(report_id);
         for (auto const& [usage, usage_def] : usage_map) {
             if (usage_def.usage_maximum == 0) {
-                our_usages_flat[our_usage_key(usage_def.tlc, usage)] = usage_def;
                 our_tlcs |= (uint64_t) 1 << usage_def.tlc;
                 if (usage == DPAD_USAGE) {
                     our_dpad_usage = usage_def;
                     have_dpad = true;
-                    for (uint32_t dpad_usage : { DPAD_USAGE_LEFT, DPAD_USAGE_RIGHT, DPAD_USAGE_UP, DPAD_USAGE_DOWN }) {
-                        our_usages_flat[our_usage_key(REMAPPER_TLC, dpad_usage)] = (usage_def_t){ .tlc = REMAPPER_TLC };
-                    }
                     our_tlcs |= (uint64_t) 1 << REMAPPER_TLC;
                 }
                 our_usage_ranges.push_back({ usage, usage, usage_def.tlc });
@@ -3203,6 +3232,20 @@ void parse_our_descriptor() {
     }
 
     rlencode(our_usage_ranges, our_usages_rle);
+
+    uint32_t dropped = pack_inputs(our_inputs, OUR_INPUTS_MAX, our_usages, &nour_inputs);
+    if (dropped > 0) {
+        log_message(LogType::GENERAL, "Too many inputs, %lu of our descriptor's ignored", (unsigned long) dropped);
+    }
+    our_usages.clear();
+    for (uint16_t i = 0; i < nour_inputs; i++) {
+        if (our_inputs[i].range == 0) {
+            our_input_order[nour_input_order++] = i;
+        }
+    }
+    std::sort(our_input_order, our_input_order + nour_input_order, [](uint16_t a, uint16_t b) {
+        return our_usage_key(our_inputs[a].tlc, our_inputs[a].usage) < our_usage_key(our_inputs[b].tlc, our_inputs[b].usage);
+    });
 }
 
 void print_stats() {

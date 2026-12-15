@@ -12,6 +12,12 @@
 // next to each other, sorted by report ID and usage. Unplugging moves the ones after it
 // down, so there are never gaps.
 
+// Our own inputs (the usages in our input reports) are in a separate array of the same
+// entries. The built-in descriptors have up to 147.
+#ifndef OUR_INPUTS_MAX
+#define OUR_INPUTS_MAX 256
+#endif
+
 #ifndef DEVICE_INPUTS_MAX
 #define DEVICE_INPUTS_MAX 768
 #endif
