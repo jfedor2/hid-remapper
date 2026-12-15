@@ -4,9 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <map>
 #include <queue>
-#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -19,6 +18,7 @@
 #include "our_descriptor.h"
 #include "platform.h"
 #include "remapper.h"
+#include "scratch.h"
 
 #define MAX_REPORT_SIZE 64
 
@@ -924,13 +924,25 @@ static inline uint64_t target_key(uint8_t tlc, uint16_t port, uint32_t usage) {
 }
 
 void set_mapping_from_config() {
-    // (target_port+target, source) pairs, grouped by target further down. This used to be
-    // a map of vectors, but that takes two allocations per target and this function
-    // runs into the heap limit on platforms with less RAM to spare.
-    std::vector<std::pair<uint64_t, map_source_t>> sources_list;
+    // All the sources, grouped by target further down. With a lot of mappings this is
+    // big, so it only has what we can't get from the mapping later.
+    const uint16_t PASSTHROUGH = 0xFFFF;         // not a mapping, reads passthrough_source()
+    const uint16_t DEVICE_PASSTHROUGH = 0xFFFE;  // not a mapping, for an output of a device
+    struct pending_source_t {
+        uint64_t target;  // target_key()
+        const input_list_t* input;
+        uint16_t mapping;  // index in config_mappings or one of the above
+        uint8_t layer_mask;
+        bool sticky : 1;
+        bool value_x1000 : 1;
+    };
+    scratch_list<pending_source_t> sources_list;
     std::unordered_map<uint64_t, uint8_t> sticky_usage_map;  // trigger (derived, port, usage) -> layer mask
     std::unordered_set<uint64_t> tap_hold_usage_set;
-    std::unordered_map<uint64_t, uint8_t> mapped_on_layers;  // tlc << 32 | usage -> layer mask
+    scratch_list<uint64_t> mapped_on_layers;  // tlc << 40 | usage << 8 | layer mask
+    auto add_mapped_on_layers = [&mapped_on_layers](uint8_t tlc, uint32_t usage, uint8_t layers) {
+        mapped_on_layers.push_back(((uint64_t) tlc << 40) | ((uint64_t) usage << 8) | layers);
+    };
     uint64_t mapping_tlcs = 0;  // bit mask of top-level collections that mappings' sources are in
 
     uint16_t nregisters = validate_expressions();
@@ -964,9 +976,21 @@ void set_mapping_from_config() {
     uint32_t gpio_in_mask_ = 0;
     uint32_t gpio_out_mask_ = 0;
 
-    sources_list.reserve(config_mappings.size());
+    // All at once, because mapped_on_layers grows at the same time.
+    size_t max_sources = config_mappings.size();
+    if (unmapped_passthrough_layer_mask) {
+        max_sources += our_usages_flat.size();
+        for (auto const& array_usage : our_array_range_usages) {
+            max_sources += array_usage.usage_def.usage_maximum - array_usage.usage + 1;
+        }
+        for (auto const& [report_id, usage_map] : their_usages[OUR_OUT_INTERFACE]) {
+            max_sources += usage_map.size();
+        }
+    }
+    sources_list.reserve(max_sources);
 
-    for (auto const& mapping : config_mappings) {
+    for (size_t i = 0; i < config_mappings.size(); i++) {
+        auto const& mapping = config_mappings[i];
         uint8_t layer_mask = mapping.layer_mask;
         uint16_t source_port = mapping.source_port;
         uint8_t source_tlc = canonical_tlc(mapping.source_usage, mapping.source_tlc);
@@ -982,7 +1006,7 @@ void set_mapping_from_config() {
                 // sticky layer-triggering mappings are forces to NOT be present on the layer they trigger
                 layer_mask &= ~(1 << layer);
                 // but for unmapped passthrough purposes we pretend they are
-                mapped_on_layers[((uint64_t) source_tlc << 32) | mapping.source_usage] |= (1 << layer) & ((1 << NLAYERS) - 1);
+                add_mapped_on_layers(source_tlc, mapping.source_usage, (1 << layer) & ((1 << NLAYERS) - 1));
             } else {
                 // non-sticky layer-triggering mappings are forced to BE present on the layer they trigger
                 layer_mask |= (1 << layer) & ((1 << NLAYERS) - 1);
@@ -1017,15 +1041,13 @@ void set_mapping_from_config() {
             bool value_x1000 = (trigger == INPUT) &&
                                (is_ours(mapping.source_usage, source_tlc, EXPR_USAGE_PAGE) ||
                                    is_ours(mapping.source_usage, source_tlc, REGISTER_USAGE_PAGE));
-            sources_list.emplace_back(target_key(target_tlc, target_port, mapping.target_usage), (map_source_t){
-                .usage = mapping.source_usage,
-                .scaling = mapping.scaling,
-                .sticky = sticky,
-                .tap = tap,
-                .hold = hold,
-                .value_x1000 = value_x1000,
-                .layer_mask = layer_mask,
+            sources_list.push_back((pending_source_t){
+                .target = target_key(target_tlc, target_port, mapping.target_usage),
                 .input = sticky ? sticky_input : trigger_input,
+                .mapping = (uint16_t) i,
+                .layer_mask = layer_mask,
+                .sticky = sticky,
+                .value_x1000 = value_x1000,
             });
 
             if (sticky) {
@@ -1057,7 +1079,7 @@ void set_mapping_from_config() {
             for (auto const& elem : expressions[expr]) {
                 if (op_pushes_usage(elem.op)) {
                     uint8_t elem_tlc = canonical_tlc(elem.val, elem.tlc);
-                    mapped_on_layers[((uint64_t) elem_tlc << 32) | elem.val] |= layer_mask;
+                    add_mapped_on_layers(elem_tlc, elem.val, layer_mask);
                     mapping_tlcs |= (uint64_t) 1 << elem_tlc;
 
                     // if a GPIO pin usage appears in an expression, it's an "in" pin
@@ -1068,7 +1090,7 @@ void set_mapping_from_config() {
                 }
             }
         }
-        mapped_on_layers[((uint64_t) source_tlc << 32) | mapping.source_usage] |= layer_mask;  // usage mapped on any port is considered to be mapped
+        add_mapped_on_layers(source_tlc, mapping.source_usage, layer_mask);  // usage mapped on any port is considered to be mapped
     }
 
     my_mutex_enter(MutexId::MACROS);
@@ -1117,30 +1139,23 @@ void set_mapping_from_config() {
     }
 
     if (unmapped_passthrough_layer_mask) {
+        std::sort(mapped_on_layers.begin(), mapped_on_layers.end());
+
         // The layers an input is mapped on, by mappings from any top-level collection or
-        // from ones that could be passed through to our_tlc. Looks up without inserting
-        // (operator[] would add an entry for every usage).
+        // from ones that could be passed through to our_tlc.
         auto mapped_layers = [&mapped_on_layers, mapping_tlcs](uint32_t usage, uint8_t our_tlc) -> uint8_t {
             uint8_t layers = 0;
             for (uint8_t tlc = 0; tlc < MAX_TLCS; tlc++) {
                 if ((mapping_tlcs & ((uint64_t) 1 << tlc)) && ((tlc == 0) || tlc_groups_compatible(tlc, our_tlc))) {
-                    auto search = mapped_on_layers.find(((uint64_t) tlc << 32) | usage);
-                    if (search != mapped_on_layers.end()) {
-                        layers |= search->second;
+                    uint64_t key = ((uint64_t) tlc << 32) | usage;
+                    auto search = std::lower_bound(mapped_on_layers.begin(), mapped_on_layers.end(), key << 8);
+                    for (; (search != mapped_on_layers.end()) && ((*search >> 8) == key); search++) {
+                        layers |= *search & 0xFF;
                     }
                 }
             }
             return layers;
         };
-
-        size_t passthrough_count = our_usages_flat.size();
-        for (auto const& array_usage : our_array_range_usages) {
-            passthrough_count += array_usage.usage_def.usage_maximum - array_usage.usage + 1;
-        }
-        for (auto const& [report_id, usage_map] : their_usages[OUR_OUT_INTERFACE]) {
-            passthrough_count += usage_map.size();
-        }
-        sources_list.reserve(sources_list.size() + passthrough_count);
 
         auto add_passthrough = [&](uint8_t target_tlc, uint32_t target) {
             uint32_t source = passthrough_source(target);
@@ -1151,10 +1166,11 @@ void set_mapping_from_config() {
             if (unmapped_layers) {
                 const input_list_t* input = assign_input_list(source, 0, false, true);
                 if (input != NULL) {
-                    sources_list.emplace_back(target_key(target_tlc, 0, target), (map_source_t){
-                        .usage = source,
-                        .layer_mask = unmapped_layers,
+                    sources_list.push_back((pending_source_t){
+                        .target = target_key(target_tlc, 0, target),
                         .input = input,
+                        .mapping = PASSTHROUGH,
+                        .layer_mask = unmapped_layers,
                     });
                 }
             }
@@ -1177,10 +1193,11 @@ void set_mapping_from_config() {
                     const input_list_t* input = assign_input_list(usage, 0, false, true);
                     if (input != NULL) {
                         // to any device's output
-                        sources_list.emplace_back(target_key(0, 0, usage), (map_source_t){
-                            .usage = usage,
-                            .layer_mask = unmapped_layers,
+                        sources_list.push_back((pending_source_t){
+                            .target = target_key(0, 0, usage),
                             .input = input,
+                            .mapping = DEVICE_PASSTHROUGH,
+                            .layer_mask = unmapped_layers,
                         });
                     }
                 }
@@ -1188,14 +1205,14 @@ void set_mapping_from_config() {
         }
     }
 
-    mapped_on_layers.clear();
+    mapped_on_layers.release();
     tap_hold_usage_set.clear();
     sticky_usage_map.clear();
 
     // Group the sources by target. The order of sources within a target doesn't
     // matter (std::sort isn't stable, but it's deterministic).
     std::sort(sources_list.begin(), sources_list.end(), [](auto const& a, auto const& b) {
-        return a.first < b.first;
+        return a.target < b.target;
     });
 
     // Reserve exactly, so the vectors don't grow by doubling.
@@ -1203,11 +1220,11 @@ void set_mapping_from_config() {
     size_t n_layers = 0;
     size_t n_others = 0;
     for (size_t i = 0; i < sources_list.size(); i++) {
-        if ((i > 0) && (sources_list[i].first == sources_list[i - 1].first)) {
+        if ((i > 0) && (sources_list[i].target == sources_list[i - 1].target)) {
             continue;
         }
-        uint32_t target = sources_list[i].first & 0xFFFFFFFF;
-        uint8_t target_tlc = sources_list[i].first >> 48;
+        uint32_t target = sources_list[i].target & 0xFFFFFFFF;
+        uint8_t target_tlc = sources_list[i].target >> 48;
         if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
             n_macros++;
         } else if (is_ours(target, target_tlc, LAYERS_USAGE_PAGE)) {
@@ -1221,9 +1238,9 @@ void set_mapping_from_config() {
     reverse_mapping.reserve(n_others);
 
     for (auto group_start = sources_list.begin(); group_start != sources_list.end();) {
-        uint64_t port_target = group_start->first;
+        uint64_t port_target = group_start->target;
         auto group_end = group_start;
-        while ((group_end != sources_list.end()) && (group_end->first == port_target)) {
+        while ((group_end != sources_list.end()) && (group_end->target == port_target)) {
             group_end++;
         }
         uint16_t target_port = (port_target >> 32) & 0xFFFF;
@@ -1236,7 +1253,23 @@ void set_mapping_from_config() {
         };
         rev_map.sources.reserve(group_end - group_start);
         for (auto it = group_start; it != group_end; it++) {
-            rev_map.sources.push_back(it->second);
+            map_source_t source = {
+                .usage = target,
+                .sticky = it->sticky,
+                .value_x1000 = it->value_x1000,
+                .layer_mask = it->layer_mask,
+                .input = it->input,
+            };
+            if (it->mapping == PASSTHROUGH) {
+                source.usage = passthrough_source(target);
+            } else if (it->mapping != DEVICE_PASSTHROUGH) {
+                auto const& mapping = config_mappings[it->mapping];
+                source.usage = mapping.source_usage;
+                source.scaling = mapping.scaling;
+                source.tap = (mapping.flags & MAPPING_FLAG_TAP) != 0;
+                source.hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
+            }
+            rev_map.sources.push_back(source);
         }
         group_start = group_end;
         if (our_descriptor->default_value != nullptr) {
@@ -1315,6 +1348,8 @@ void set_mapping_from_config() {
             reverse_mapping.push_back(std::move(rev_map));
         }
     }
+
+    sources_list.release();
 
     set_gpio_inout_masks(gpio_in_mask_, gpio_out_mask_);
     update_their_descriptor_derivates();
@@ -2542,29 +2577,33 @@ void set_input_state(uint32_t usage, int32_t state_raw, int32_t state_scaled) {
     }
 }
 
-// usage_ranges: usage_minimum << 32 | usage_maximum, all in the top-level collection tlc.
-void rlencode(const std::set<uint64_t>& usage_ranges, std::vector<usage_rle_t>& output, uint8_t tlc) {
+struct tlc_range_t {
+    uint32_t usage_minimum;
+    uint32_t usage_maximum;
+    uint8_t tlc;  // top-level collection
+};
+
+// Sorts the ranges and joins the ones that overlap or are next to each other.
+static void rlencode(scratch_list<tlc_range_t>& ranges, std::vector<usage_rle_t>& output) {
+    std::sort(ranges.begin(), ranges.end(), [](const tlc_range_t& a, const tlc_range_t& b) {
+        return std::tie(a.tlc, a.usage_minimum, a.usage_maximum) < std::tie(b.tlc, b.usage_minimum, b.usage_maximum);
+    });
     uint32_t start_usage = 0;
     uint32_t count = 0;
-    for (auto const& range : usage_ranges) {
-        uint32_t usage_minimum = range >> 32;
-        uint32_t usage_maximum = range & 0xFFFFFFFF;
-
-        if (start_usage == 0) {
-            start_usage = usage_minimum;
-            count = 1 + usage_maximum - usage_minimum;
+    uint8_t tlc = 0;
+    for (auto const& range : ranges) {
+        if ((start_usage != 0) && (range.tlc == tlc) && (range.usage_minimum <= start_usage + count)) {
+            if (range.usage_maximum >= start_usage + count) {
+                count = 1 + range.usage_maximum - start_usage;
+            }
             continue;
         }
-        if (usage_minimum <= start_usage + count) {
-            if (usage_maximum < start_usage + count) {
-                continue;
-            }
-            count += 1 + usage_maximum - (start_usage + count);
-        } else {
+        if (start_usage != 0) {
             output.push_back({ .usage = start_usage, .count = count, .tlc = tlc });
-            start_usage = usage_minimum;
-            count = 1 + usage_maximum - usage_minimum;
         }
+        start_usage = range.usage_minimum;
+        count = 1 + range.usage_maximum - range.usage_minimum;
+        tlc = range.tlc;
     }
     if (start_usage != 0) {
         output.push_back({ .usage = start_usage, .count = count, .tlc = tlc });
@@ -2622,31 +2661,69 @@ static uint8_t register_default_value(const reverse_mapping_t& rev_map) {
     return ((agreed >= 0) && (agreed <= 255)) ? agreed : 0;
 }
 
+static void update_their_usages_rle() {
+    scratch_list<tlc_range_t> ranges;
+    for (auto const& [interface, report_id_usage_map] : their_usages) {
+        for (auto const& [report_id, usage_map] : report_id_usage_map) {
+            for (auto const& [usage, usage_def] : usage_map) {
+                ranges.push_back({ usage, (usage_def.usage_maximum != 0) ? usage_def.usage_maximum : usage, usage_def.tlc });
+            }
+        }
+    }
+    their_usages_rle.clear();
+    rlencode(ranges, their_usages_rle);
+}
+
+// An interface_state_key() and the number of the state slot it has, in one number, so
+// that sorting them sorts them by key.
+#define KEY_SLOT_BITS 11
+#define NO_SLOT ((1 << KEY_SLOT_BITS) - 1)
+static_assert(MAX_INPUT_STATES <= NO_SLOT);
+
+static inline uint64_t key_slot(uint64_t key, uint16_t slot) {
+    return (key << KEY_SLOT_BITS) | slot;
+}
+
+static inline uint64_t key_slot_key(uint64_t key_slot) {
+    return key_slot >> KEY_SLOT_BITS;
+}
+
+static inline uint16_t key_slot_slot(uint64_t key_slot) {
+    return key_slot & NO_SLOT;
+}
+
+// Stands for a state that we're going to find at the end of the rebuild.
+static int32_t pending_state[1];
+
 // Gives each device interface a state for every input of theirs that something reads
 // and adds it to the lists of everything that reads it. Called when devices are
 // plugged in or unplugged and when the config changes.
 void update_their_descriptor_derivates() {
-    std::map<uint8_t, std::set<uint64_t>> their_usage_ranges;  // tlc -> ranges, see rlencode()
+    update_their_usages_rle();
+
+    // That a list reads an input of a device interface.
     struct pending_ref_t {
+        uint64_t key_slot;
         input_list_t* list;
-        int32_t* state;
-        int32_t neutral;  // the device's, see input_neutral()
+        int16_t neutral;  // the device's, see input_neutral()
         bool relative;
         bool binary;
     };
-    std::vector<pending_ref_t> refs;
 
-    // Inputs that are still used keep their states (and values), the rest are freed at the end.
-    std::unordered_map<uint64_t, int32_t*> old_states;
-    std::unordered_map<uint64_t, int32_t*> new_states;
+    // Inputs that are still used keep their states (and values), the rest are freed.
+    scratch_list<uint64_t> old_states;  // key_slot()
+    auto add_old_state = [&old_states](uint64_t key, const int32_t* state) {
+        old_states.push_back(key_slot(key, state - input_state));
+    };
+    old_states.reserve(used_state_slots - free_state_slots.size());
     for (auto const& [interface, report_id_usages_map] : their_used_usages) {
         for (auto const& [report_id, usages] : report_id_usages_map) {
             for (auto const& their : usages) {
                 if (their.usage_def.state != NULL) {
-                    old_states[interface_state_key(interface, their.usage, false)] = their.usage_def.state;
+                    add_old_state(interface_state_key(interface, their.usage, false), their.usage_def.state);
                 }
                 if (their.usage_def.raw_state != NULL) {
-                    old_states[interface_state_key(interface, their.usage, true)] = their.usage_def.raw_state;
+                    add_old_state(interface_state_key(interface, their.usage, true), their.usage_def.raw_state);
                 }
             }
         }
@@ -2654,36 +2731,19 @@ void update_their_descriptor_derivates() {
     for (auto const& [interface, report_id_states_map] : array_range_usages) {
         for (auto const& [report_id, range_states] : report_id_states_map) {
             for (auto const& range_state : range_states) {
-                old_states[interface_state_key(interface, range_state.usage, false)] = range_state.state;
+                add_old_state(interface_state_key(interface, range_state.usage, false), range_state.state);
             }
         }
     }
     for (auto const& [key, state] : midi_states) {
-        old_states[key] = state;
+        add_old_state(key, state);
     }
+    std::sort(old_states.begin(), old_states.end());
+    old_states.set_end(std::unique(old_states.begin(), old_states.end()));
 
-    auto get_state = [&](uint16_t interface, uint32_t usage, bool raw, int32_t neutral) -> int32_t* {
-        uint64_t key = interface_state_key(interface, usage, raw);
-        auto search = new_states.find(key);
-        if (search != new_states.end()) {
-            return search->second;
-        }
-        int32_t* state;
-        auto old = old_states.find(key);
-        if (old != old_states.end()) {
-            state = old->second;
-            old_states.erase(old);
-        } else {
-            state = alloc_state_slot();
-            if (state == NULL) {
-                return NULL;
-            }
-            *state = neutral;
-            *(state + PREV_STATE_OFFSET) = neutral;
-        }
-        new_states[key] = state;
-        return state;
-    };
+    // We get them all first and give them states later. Until then what's going to have
+    // a state points at pending_state.
+    scratch_list<pending_ref_t> refs;
 
     relative_usages.clear();
     their_used_usages.clear();
@@ -2755,7 +2815,6 @@ void update_their_descriptor_derivates() {
                 usage_def.should_be_scaled = should_scale_input(usage_def);
                 bool binary = (usage_def.size == 1) || usage_def.is_array;
                 if (usage_def.usage_maximum == 0) {
-                    their_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage);
                     find_lists(usage, usage_def.tlc, passthrough_compatible(usage, usage_def.tlc));
                     bool any_scaled = !scaled_lists.empty();
                     bool any_raw = !raw_lists.empty();
@@ -2765,24 +2824,18 @@ void update_their_descriptor_derivates() {
                     bool separate_raw = usage_def.should_be_scaled && !binary;
                     int32_t scaled_neutral = input_neutral(usage, usage_def, false);
                     int32_t raw_neutral = input_neutral(usage, usage_def, true);
-                    usage_def.state = (any_scaled || (any_raw && !separate_raw)) ? get_state(interface, usage, false, scaled_neutral) : NULL;
-                    usage_def.raw_state = (any_raw && separate_raw) ? get_state(interface, usage, true, raw_neutral) : NULL;
-                    int32_t* raw_state = separate_raw ? usage_def.raw_state : usage_def.state;
+                    usage_def.state = (any_scaled || (any_raw && !separate_raw)) ? pending_state : NULL;
+                    usage_def.raw_state = (any_raw && separate_raw) ? pending_state : NULL;
 
-                    auto add_refs = [&](const std::vector<input_list_t*>& lists, int32_t* state, int32_t neutral) {
-                        if (state == NULL) {
-                            return;
-                        }
+                    auto add_refs = [&](const std::vector<input_list_t*>& lists, bool raw, int16_t neutral) {
+                        uint64_t key = key_slot(interface_state_key(interface, usage, raw), NO_SLOT);
                         for (input_list_t* list : lists) {
-                            refs.push_back({ list, state, neutral, usage_def.is_relative, binary });
+                            refs.push_back({ key, list, neutral, usage_def.is_relative, binary });
                         }
                     };
-                    add_refs(scaled_lists, usage_def.state, scaled_neutral);
-                    add_refs(raw_lists, raw_state, raw_neutral);
+                    add_refs(scaled_lists, false, scaled_neutral);
+                    add_refs(raw_lists, separate_raw, raw_neutral);
 
-                    if (usage_def.is_relative && (usage_def.state != NULL)) {
-                        relative_usages.push_back(usage_def.state);
-                    }
                     if ((usage_def.state != NULL) || (usage_def.raw_state != NULL)) {
                         their_used_usages[interface][report_id].push_back((usage_usage_def_t){
                             .usage = usage,
@@ -2793,22 +2846,16 @@ void update_their_descriptor_derivates() {
                         rollover_usages[interface][report_id].push_back(usage_def);
                     }
                 } else {  // usage_maximum != 0, array range usage
-                    their_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
                     bool any_used = false;
                     for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
                         find_lists(actual_usage, usage_def.tlc, passthrough_compatible(actual_usage, usage_def.tlc));
                         scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
-                        int32_t* state = NULL;
+                        if (!scaled_lists.empty()) {
+                            array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = pending_state });
+                            any_used = true;
+                        }
                         for (input_list_t* list : scaled_lists) {
-                            if (state == NULL) {
-                                state = get_state(interface, actual_usage, false, 0);
-                                if (state == NULL) {
-                                    break;
-                                }
-                                array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = state });
-                                any_used = true;
-                            }
-                            refs.push_back({ list, state, 0, false, true });
+                            refs.push_back({ key_slot(interface_state_key(interface, actual_usage, false), NO_SLOT), list, 0, false, true });
                         }
                         if (actual_usage == ROLLOVER_USAGE) {
                             rollover_usages[interface][report_id].push_back((usage_def_t){
@@ -2832,7 +2879,6 @@ void update_their_descriptor_derivates() {
     }
 
     // MIDI devices: a state for every MIDI input that something reads from the device's port or any port.
-    midi_states.clear();
     for (auto& [key, list] : input_lists) {
         uint32_t usage = key_usage(key);
         if (!is_ours(usage, key_tlc(key), MIDI_USAGE_PAGE) || key_passthrough(key) || (key_derived(key) != INPUT)) {
@@ -2843,33 +2889,126 @@ void update_their_descriptor_derivates() {
             if (!port_path_matches(key_port(key), midi_device.port)) {
                 continue;
             }
-            int32_t* state = get_state(midi_interface(midi_device.dev_addr), usage, raw, 0);
-            if (state != NULL) {
-                midi_states[interface_state_key(midi_interface(midi_device.dev_addr), usage, raw)] = state;
-                refs.push_back({ &list, state, 0, false, false });
-            }
+            refs.push_back({ key_slot(interface_state_key(midi_interface(midi_device.dev_addr), usage, raw), NO_SLOT), &list, 0, false, false });
         }
     }
 
-    for (auto const& [key, state] : old_states) {
-        free_state_slot(state);
+    // Both are sorted by key. First the inputs that had a state before get the same one
+    // and the states that nothing needs any more are freed, then the new inputs get theirs.
+    std::sort(refs.begin(), refs.end(), [](const pending_ref_t& a, const pending_ref_t& b) {
+        return a.key_slot < b.key_slot;
+    });
+    auto ref = refs.begin();
+    for (uint64_t old_state : old_states) {
+        while ((ref != refs.end()) && (key_slot_key(ref->key_slot) < key_slot_key(old_state))) {
+            ref++;
+        }
+        bool used = false;
+        for (; (ref != refs.end()) && (key_slot_key(ref->key_slot) == key_slot_key(old_state)); ref++) {
+            ref->key_slot = old_state;
+            used = true;
+        }
+        if (!used) {
+            free_state_slot(input_state + key_slot_slot(old_state));
+        }
+    }
+    old_states.release();
+    for (ref = refs.begin(); ref != refs.end(); ref++) {
+        if (key_slot_slot(ref->key_slot) != NO_SLOT) {
+            continue;
+        }
+        uint64_t key = key_slot_key(ref->key_slot);
+        if ((ref != refs.begin()) && (key_slot_key((ref - 1)->key_slot) == key)) {
+            ref->key_slot = (ref - 1)->key_slot;
+            continue;
+        }
+        int32_t* state = alloc_state_slot();
+        if (state != NULL) {
+            *state = ref->neutral;
+            *(state + PREV_STATE_OFFSET) = ref->neutral;
+            ref->key_slot = key_slot(key, state - input_state);
+        }
+    }
+    // the ones we didn't have a state for
+    refs.set_end(std::remove_if(refs.begin(), refs.end(), [](const pending_ref_t& ref) {
+        return key_slot_slot(ref.key_slot) == NO_SLOT;
+    }));
+
+    // Now we can fill in what was pending.
+    auto find_state = [&refs](uint16_t interface, uint32_t usage, bool raw) -> int32_t* {
+        uint64_t key = interface_state_key(interface, usage, raw);
+        auto search = std::lower_bound(refs.begin(), refs.end(), key, [](const pending_ref_t& ref, uint64_t key) {
+            return key_slot_key(ref.key_slot) < key;
+        });
+        if ((search == refs.end()) || (key_slot_key(search->key_slot) != key)) {
+            return NULL;
+        }
+        return input_state + key_slot_slot(search->key_slot);
+    };
+    for (auto& [interface, report_id_usages_map] : their_used_usages) {
+        for (auto& [report_id, usages] : report_id_usages_map) {
+            for (auto& their : usages) {
+                if (their.usage_def.state != NULL) {
+                    their.usage_def.state = find_state(interface, their.usage, false);
+                    if (their.usage_def.is_relative && (their.usage_def.state != NULL)) {
+                        relative_usages.push_back(their.usage_def.state);
+                    }
+                }
+                if (their.usage_def.raw_state != NULL) {
+                    their.usage_def.raw_state = find_state(interface, their.usage, true);
+                }
+            }
+        }
+    }
+    for (auto& [interface, report_id_states_map] : array_range_usages) {
+        for (auto& [report_id, range_states] : report_id_states_map) {
+            for (auto& range_state : range_states) {
+                range_state.state = find_state(interface, range_state.usage, false);
+            }
+            // read_input_range() looks states up with a binary search, but a report can have
+            // more than one array range (keys and consumer keys, say), in any order
+            std::sort(range_states.begin(), range_states.end(), [](const range_state_t& a, const range_state_t& b) {
+                return a.usage < b.usage;
+            });
+            range_states.erase(std::remove_if(range_states.begin(), range_states.end(), [](const range_state_t& range_state) {
+                return range_state.state == NULL;
+            }),
+                range_states.end());
+        }
+    }
+    midi_states.clear();
+    for (auto const& ref : refs) {
+        uint64_t key = key_slot_key(ref.key_slot);
+        uint16_t interface = key >> 33;  // see interface_state_key()
+        if ((interface != OUR_OUT_INTERFACE) && (interface == midi_interface(interface >> 8))) {
+            midi_states[key] = input_state + key_slot_slot(ref.key_slot);
+        }
     }
 
     // Our own inputs keep their single state.
     for (auto& [key, list] : input_lists) {
         if (is_own_input(key) && (list.count == 1)) {
-            refs.push_back({ &list, input_refs[list.offset], 0, false, false });
+            refs.push_back({ key_slot(0, input_refs[list.offset] - input_state), &list, 0, false, false });
         }
     }
 
-    auto ref_less = [](const pending_ref_t& a, const pending_ref_t& b) {
-        return (a.list != b.list) ? (a.list < b.list) : (a.state < b.state);
-    };
-    std::sort(refs.begin(), refs.end(), ref_less);
-    refs.erase(std::unique(refs.begin(), refs.end(), [](const pending_ref_t& a, const pending_ref_t& b) {
-        return (a.list == b.list) && (a.state == b.state);
-    }),
-        refs.end());
+    std::sort(refs.begin(), refs.end(), [](const pending_ref_t& a, const pending_ref_t& b) {
+        return (a.list != b.list) ? (a.list < b.list) : (key_slot_slot(a.key_slot) < key_slot_slot(b.key_slot));
+    });
+    // A list reads a state once, even if the input is in several reports, and it's
+    // relative or binary if it is in any of them.
+    if (!refs.empty()) {
+        auto kept = refs.begin();
+        for (auto ref = refs.begin() + 1; ref != refs.end(); ref++) {
+            if ((ref->list == kept->list) && (key_slot_slot(ref->key_slot) == key_slot_slot(kept->key_slot))) {
+                kept->relative |= ref->relative;
+                kept->binary |= ref->binary;
+            } else {
+                *++kept = *ref;
+            }
+        }
+        refs.set_end(kept + 1);
+    }
 
     for (auto& [key, list] : input_lists) {
         list.offset = 0;
@@ -2877,11 +3016,11 @@ void update_their_descriptor_derivates() {
         list.neutral = is_own_input(key) ? 0 : default_neutral(key & 0xFFFFFFFF);
         list.merge = is_own_input(key) ? Merge::SUM : default_merge(key & 0xFFFFFFFF);
     }
-    std::vector<int32_t*> new_refs;
-    new_refs.reserve(refs.size());
+    std::vector<int32_t*>().swap(input_refs);  // so that there aren't two at the same time
+    input_refs.reserve(refs.size());
     for (auto const& pending : refs) {
         if (pending.list->count == 0) {
-            pending.list->offset = new_refs.size();
+            pending.list->offset = input_refs.size();
             // Devices whose inputs we add up should agree on this; if they don't, the first one wins.
             pending.list->neutral = pending.neutral;
             // Lists that only buttons feed are 0/1.
@@ -2891,10 +3030,9 @@ void update_their_descriptor_derivates() {
         } else if (!pending.binary && (pending.list->merge == Merge::ANY)) {
             pending.list->merge = Merge::SUM;
         }
-        new_refs.push_back(pending.state);
+        input_refs.push_back(input_state + key_slot_slot(pending.key_slot));
         pending.list->count++;
     }
-    input_refs.swap(new_refs);
 
     std::sort(relative_usages.begin(), relative_usages.end());
     relative_usages.erase(std::unique(relative_usages.begin(), relative_usages.end()), relative_usages.end());
@@ -2910,11 +3048,6 @@ void update_their_descriptor_derivates() {
             binary |= it->binary;
         }
     };
-
-    their_usages_rle.clear();
-    for (auto const& [tlc, ranges] : their_usage_ranges) {
-        rlencode(ranges, their_usages_rle, tlc);
-    }
 
     auto set_source_kinds = [&list_kind](reverse_mapping_t& rev_map) {
         for (auto& map_source : rev_map.sources) {
@@ -3024,7 +3157,7 @@ void parse_our_descriptor() {
     // send them in a fixed order (by report ID)
     std::sort(our_reports.begin(), our_reports.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
 
-    std::map<uint8_t, std::set<uint64_t>> our_usage_ranges;  // tlc -> ranges, see rlencode()
+    scratch_list<tlc_range_t> our_usage_ranges;
     for (auto const& [report_id, usage_map] : our_usages) {
         our_report_t* our_report = find_our_report(report_id);
         for (auto const& [usage, usage_def] : usage_map) {
@@ -3039,7 +3172,7 @@ void parse_our_descriptor() {
                     }
                     our_tlcs |= (uint64_t) 1 << REMAPPER_TLC;
                 }
-                our_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | (usage_def.usage_maximum ? usage_def.usage_maximum : usage));
+                our_usage_ranges.push_back({ usage, usage, usage_def.tlc });
 
                 if (our_report == nullptr) {
                     continue;
@@ -3055,7 +3188,7 @@ void parse_our_descriptor() {
                     .usage_def = usage_def,
                 });
                 our_tlcs |= (uint64_t) 1 << usage_def.tlc;
-                our_usage_ranges[usage_def.tlc].insert(((uint64_t) usage << 32) | usage_def.usage_maximum);
+                our_usage_ranges.push_back({ usage, usage_def.usage_maximum, usage_def.tlc });
                 if (our_report != nullptr) {
                     put_bits(our_report->absolute_mask(), our_report->size, usage_def.bitpos, usage_def.size * usage_def.count, 0xFFFFFFFF);
                 }
@@ -3063,9 +3196,7 @@ void parse_our_descriptor() {
         }
     }
 
-    for (auto const& [tlc, ranges] : our_usage_ranges) {
-        rlencode(ranges, our_usages_rle, tlc);
-    }
+    rlencode(our_usage_ranges, our_usages_rle);
 }
 
 void print_stats() {
