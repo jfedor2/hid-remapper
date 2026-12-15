@@ -75,14 +75,37 @@ uint64_t our_tlcs = 0;  // bit mask of the top-level collections our usages are 
 bool have_dpad = false;
 usage_def_t our_dpad_usage;  // only valid if have_dpad is true
 
-std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<usage_usage_def_t>>> their_used_usages;  // dev_addr+interface -> report_id -> (usage, usage_def) vector
+// A device interface's input that something reads, and where its value goes.
+struct used_input_t {
+    uint32_t usage;
+    uint16_t offset;  // among the interface's device_inputs()
+    uint8_t flags;    // USED_INPUT_*
+    int32_t* state;      // scaled
+    int32_t* raw_state;  // if that's different
+};
+#define USED_INPUT_SCALED (1 << 0)
+#define USED_INPUT_ARRAY (1 << 1)
 // An array range input's state for one of the usages in the range.
 struct range_state_t {
     uint32_t usage;
     int32_t* state;
 };
-std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<range_state_t>>> array_range_usages;  // dev_addr+interface -> report_id -> states, sorted by usage
-std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::vector<usage_def_t>>> rollover_usages;          // dev_addr+interface -> report_id -> usage_def vector
+// What we read from one report of a device interface: parts of the arrays below.
+struct report_inputs_t {
+    uint16_t interface;
+    uint8_t report_id;
+    uint16_t first_used;
+    uint16_t nused;
+    uint16_t first_range;
+    uint16_t nranges;  // sorted by usage
+    uint16_t first_rollover;
+    uint16_t nrollovers;
+};
+// Made again when devices are plugged in or unplugged, sorted by interface and report ID.
+std::vector<report_inputs_t> report_inputs;
+std::vector<used_input_t> used_inputs;  // non-array ones first in each report
+std::vector<range_state_t> range_states;
+std::vector<usage_def_t> rollover_usages;  // usage_def_t because array ranges make up their own
 
 std::vector<sticky_usage_t> sticky_usages;
 std::vector<sticky_layer_reset_t> sticky_layer_resets;
@@ -993,8 +1016,10 @@ void set_mapping_from_config() {
     input_refs.clear();
     midi_states.clear();
     // The device interfaces' states go too, update_their_descriptor_derivates() makes new ones.
-    their_used_usages.clear();
-    array_range_usages.clear();
+    std::vector<report_inputs_t>().swap(report_inputs);
+    std::vector<used_input_t>().swap(used_inputs);
+    std::vector<range_state_t>().swap(range_states);
+    std::vector<usage_def_t>().swap(rollover_usages);
     register_ptrs.clear();
     memset(input_state, 0, sizeof(input_state));
     sticky_layer_resets.clear();
@@ -2317,13 +2342,15 @@ bool monitor_usage(uint32_t usage, int32_t value, uint16_t port, uint8_t tlc) {
     return true;
 }
 
-inline void read_input(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage) {
+inline void read_input(const uint8_t* report, int len, const packed_input_t& their_usage, const used_input_t& used) {
     int32_t value = 0;
-    if (their_usage.is_array) {
+    bool is_array = (their_usage.flags & DEVICE_INPUT_ARRAY) != 0;
+    if (is_array) {
+        bool masked = (their_usage.flags & DEVICE_INPUT_INDEX_MASK) != 0;
         for (unsigned int i = 0; i < their_usage.count; i++) {
             uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
-            if (((their_usage.index_mask == 0) && (bits == their_usage.index)) ||
-                (their_usage.index_mask & (1 << bits))) {
+            if ((!masked && (bits == their_usage.index)) ||
+                (masked && (their_usage.index & (1 << bits)))) {
                 value = 1;
                 break;
             }
@@ -2337,39 +2364,40 @@ inline void read_input(const uint8_t* report, int len, uint32_t source_usage, co
         }
     }
 
-    if (their_usage.is_relative) {
-        if (their_usage.state != NULL) {
-            *(their_usage.state) += value;
+    if (their_usage.flags & DEVICE_INPUT_RELATIVE) {
+        if (used.state != NULL) {
+            *(used.state) += value;
         }
-    } else if ((their_usage.size == 1) || their_usage.is_array) {
-        if (their_usage.state != NULL) {
-            *(their_usage.state) = value;
+    } else if ((their_usage.size == 1) || is_array) {
+        if (used.state != NULL) {
+            *(used.state) = value;
         }
     } else {
-        if (their_usage.state != NULL) {
-            if (their_usage.should_be_scaled) {
-                *(their_usage.state) = (int64_t) (value - their_usage.logical_minimum) * 255 / (their_usage.logical_maximum - their_usage.logical_minimum);  // XXX
+        if (used.state != NULL) {
+            if (used.flags & USED_INPUT_SCALED) {
+                *(used.state) = (int64_t) (value - their_usage.logical_minimum) * 255 / (their_usage.logical_maximum - their_usage.logical_minimum);  // XXX
             } else {
-                *(their_usage.state) = value;
+                *(used.state) = value;
             }
         }
-        if (their_usage.raw_state != NULL) {
-            *(their_usage.raw_state) = value;
+        if (used.raw_state != NULL) {
+            *(used.raw_state) = value;
         }
     }
 }
 
-inline void read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, const std::vector<range_state_t>& range_states) {
+inline void read_input_range(const uint8_t* report, int len, const packed_input_t& their_usage, span_t<const range_state_t> range_states) {
     // is_array and !is_relative is implied
     // Negative array indexes aren't supported (we'd have to sign-extend bits).
     if (their_usage.logical_minimum < 0) {
         return;
     }
     uint32_t logical_minimum = their_usage.logical_minimum;
+    uint32_t source_usage = their_usage.usage;
     for (unsigned int i = 0; i < their_usage.count; i++) {
         uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
         if ((bits >= logical_minimum) &&
-            (bits <= logical_minimum + their_usage.usage_maximum - source_usage)) {
+            (bits <= logical_minimum + their_usage.range - 1)) {
             uint32_t actual_usage = source_usage + bits - logical_minimum;
             auto search = std::lower_bound(range_states.begin(), range_states.end(), actual_usage,
                 [](const range_state_t& a, uint32_t usage) { return a.usage < usage; });
@@ -2456,8 +2484,20 @@ void handle_received_report(const uint8_t* report, int len, uint16_t interface, 
     }
 }
 
-static inline bool is_rollover(const uint8_t* report, int len, uint16_t interface, uint8_t report_id) {
-    for (auto const& usage_def : rollover_usages[interface][report_id]) {
+static const report_inputs_t* find_report_inputs(uint16_t interface, uint8_t report_id) {
+    uint32_t key = (interface << 8) | report_id;
+    auto search = std::lower_bound(report_inputs.begin(), report_inputs.end(), key, [](const report_inputs_t& a, uint32_t key) {
+        return (uint32_t) ((a.interface << 8) | a.report_id) < key;
+    });
+    if ((search != report_inputs.end()) && (search->interface == interface) && (search->report_id == report_id)) {
+        return &*search;
+    }
+    return NULL;
+}
+
+static inline bool is_rollover(const uint8_t* report, int len, const report_inputs_t& inputs) {
+    for (uint16_t r = inputs.first_rollover; r < inputs.first_rollover + inputs.nrollovers; r++) {
+        auto const& usage_def = rollover_usages[r];
         if (usage_def.is_array) {
             for (unsigned int i = 0; i < usage_def.count; i++) {
                 if (get_bits(report, len, usage_def.bitpos + i * usage_def.size, usage_def.size) == usage_def.index) {
@@ -2498,17 +2538,25 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     auto port_search = interface_ports.find(interface);
     uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
 
-    if (!is_rollover(report, len, interface, report_id)) {
-        auto const& range_states = array_range_usages[interface][report_id];
-        for (auto const& range_state : range_states) {
+    const report_inputs_t* inputs = find_report_inputs(interface, report_id);
+    if ((inputs != NULL) && !is_rollover(report, len, *inputs)) {
+        span_t<const range_state_t> report_range_states = { range_states.data() + inputs->first_range, range_states.data() + inputs->first_range + inputs->nranges };
+        for (auto const& range_state : report_range_states) {
             *(range_state.state) = 0;
         }
 
-        for (auto const& their : their_used_usages[interface][report_id]) {
-            if (their.usage_def.usage_maximum == 0) {
-                read_input(report, len, their.usage, their.usage_def);
+        // Until we make these again, an interface that's gone has no inputs.
+        device_inputs_t interface_inputs = device_inputs(interface);
+        for (uint16_t u = inputs->first_used; u < inputs->first_used + inputs->nused; u++) {
+            auto const& used = used_inputs[u];
+            if (used.offset >= interface_inputs.size()) {
+                continue;
+            }
+            auto const& their = interface_inputs.first[used.offset];
+            if (their.range == 0) {
+                read_input(report, len, their, used);
             } else {
-                read_input_range(report, len, their.usage, their.usage_def, range_states);
+                read_input_range(report, len, their, report_range_states);
             }
         }
     }
@@ -2751,10 +2799,14 @@ void update_their_descriptor_derivates() {
     struct pending_ref_t {
         uint64_t key_slot;
         input_list_t* list;
-        int16_t neutral;  // the device's, see input_neutral()
-        bool relative;
-        bool binary;
+        int16_t neutral;  // the device's, see input_neutral(); for array ranges, the input's number
+        uint8_t relative : 1;
+        uint8_t binary : 1;
+        uint8_t range : 1;  // a usage of an array range
+
+        int16_t neutral_value() const { return range ? 0 : neutral; }
     };
+    static_assert(DEVICE_INPUTS_MAX <= INT16_MAX);
 
     // Inputs that are still used keep their states (and values), the rest are freed.
     scratch_list<uint64_t> old_states;  // key_slot()
@@ -2762,23 +2814,18 @@ void update_their_descriptor_derivates() {
         old_states.push_back(key_slot(key, state - input_state));
     };
     old_states.reserve(used_state_slots - free_state_slots.size());
-    for (auto const& [interface, report_id_usages_map] : their_used_usages) {
-        for (auto const& [report_id, usages] : report_id_usages_map) {
-            for (auto const& their : usages) {
-                if (their.usage_def.state != NULL) {
-                    add_old_state(interface_state_key(interface, their.usage, false), their.usage_def.state);
-                }
-                if (their.usage_def.raw_state != NULL) {
-                    add_old_state(interface_state_key(interface, their.usage, true), their.usage_def.raw_state);
-                }
+    for (auto const& inputs : report_inputs) {
+        for (uint16_t u = inputs.first_used; u < inputs.first_used + inputs.nused; u++) {
+            auto const& used = used_inputs[u];
+            if (used.state != NULL) {
+                add_old_state(interface_state_key(inputs.interface, used.usage, false), used.state);
+            }
+            if (used.raw_state != NULL) {
+                add_old_state(interface_state_key(inputs.interface, used.usage, true), used.raw_state);
             }
         }
-    }
-    for (auto const& [interface, report_id_states_map] : array_range_usages) {
-        for (auto const& [report_id, range_states] : report_id_states_map) {
-            for (auto const& range_state : range_states) {
-                add_old_state(interface_state_key(interface, range_state.usage, false), range_state.state);
-            }
+        for (uint16_t r = inputs.first_range; r < inputs.first_range + inputs.nranges; r++) {
+            add_old_state(interface_state_key(inputs.interface, range_states[r].usage, false), range_states[r].state);
         }
     }
     for (auto const& [key, state] : midi_states) {
@@ -2792,9 +2839,20 @@ void update_their_descriptor_derivates() {
     scratch_list<pending_ref_t> refs;
 
     relative_usages.clear();
-    their_used_usages.clear();
-    array_range_usages.clear();
-    rollover_usages.clear();
+    std::vector<report_inputs_t>().swap(report_inputs);
+    std::vector<used_input_t>().swap(used_inputs);
+    std::vector<range_state_t>().swap(range_states);
+    std::vector<usage_def_t>().swap(rollover_usages);
+
+    // Which inputs (numbered in the order we go through them) get a scaled state and which
+    // a raw one, and for array ranges whether any of their usages are used.
+    static uint32_t want_state_bits[(DEVICE_INPUTS_MAX + 31) / 32];
+    static uint32_t want_raw_bits[(DEVICE_INPUTS_MAX + 31) / 32];
+    memset(want_state_bits, 0, sizeof(want_state_bits));
+    memset(want_raw_bits, 0, sizeof(want_raw_bits));
+    auto set_bit = [](uint32_t* bits, uint16_t k) { bits[k / 32] |= 1u << (k % 32); };
+    auto get_bit = [](const uint32_t* bits, uint16_t k) { return (bits[k / 32] >> (k % 32)) & 1; };
+    uint16_t ninputs = 0;
 
     // The port paths that lists take device inputs from. A device's inputs go to the lists
     // whose port path matches the device's (see port_path_matches()).
@@ -2858,7 +2916,7 @@ void update_their_descriptor_derivates() {
         auto port_search = interface_ports.find(interface);
         find_ports((port_search != interface_ports.end()) ? port_search->second : 0);
         for (auto const& input : device_inputs(interface)) {
-            uint8_t report_id = input.report_id;
+            uint16_t k = ninputs++;
             uint32_t usage = input.usage;
             usage_def_t usage_def = unpack_input(input);
             usage_def.should_be_scaled = should_scale_input(usage_def);
@@ -2885,14 +2943,11 @@ void update_their_descriptor_derivates() {
                 add_refs(scaled_lists, false, scaled_neutral);
                 add_refs(raw_lists, separate_raw, raw_neutral);
 
-                if ((usage_def.state != NULL) || (usage_def.raw_state != NULL)) {
-                    their_used_usages[interface][report_id].push_back((usage_usage_def_t){
-                        .usage = usage,
-                        .usage_def = usage_def,
-                    });
+                if (usage_def.state != NULL) {
+                    set_bit(want_state_bits, k);
                 }
-                if (usage == ROLLOVER_USAGE) {
-                    rollover_usages[interface][report_id].push_back(usage_def);
+                if (usage_def.raw_state != NULL) {
+                    set_bit(want_raw_bits, k);
                 }
             } else {  // usage_maximum != 0, array range usage
                 bool any_used = false;
@@ -2900,27 +2955,14 @@ void update_their_descriptor_derivates() {
                     find_lists(actual_usage, usage_def.tlc, passthrough_compatible(actual_usage, usage_def.tlc));
                     scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
                     if (!scaled_lists.empty()) {
-                        array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = pending_state });
                         any_used = true;
                     }
                     for (input_list_t* list : scaled_lists) {
-                        refs.push_back({ key_slot(interface_state_key(interface, actual_usage, false), NO_SLOT), list, 0, false, true });
-                    }
-                    if (actual_usage == ROLLOVER_USAGE) {
-                        rollover_usages[interface][report_id].push_back((usage_def_t){
-                            .size = usage_def.size,
-                            .bitpos = usage_def.bitpos,
-                            .is_array = true,
-                            .index = usage_def.logical_minimum + actual_usage - usage,
-                            .count = usage_def.count,
-                        });
+                        refs.push_back({ key_slot(interface_state_key(interface, actual_usage, false), NO_SLOT), list, (int16_t) k, false, true, true });
                     }
                 }
                 if (any_used) {
-                    their_used_usages[interface][report_id].push_back((usage_usage_def_t){
-                        .usage = usage,
-                        .usage_def = usage_def,
-                    });
+                    set_bit(want_state_bits, k);
                 }
             }
         }
@@ -2972,8 +3014,8 @@ void update_their_descriptor_derivates() {
         }
         int32_t* state = alloc_state_slot();
         if (state != NULL) {
-            *state = ref->neutral;
-            *(state + PREV_STATE_OFFSET) = ref->neutral;
+            *state = ref->neutral_value();
+            *(state + PREV_STATE_OFFSET) = ref->neutral_value();
             ref->key_slot = key_slot(key, state - input_state);
         }
     }
@@ -2993,37 +3035,153 @@ void update_their_descriptor_derivates() {
         }
         return input_state + key_slot_slot(search->key_slot);
     };
-    for (auto& [interface, report_id_usages_map] : their_used_usages) {
-        for (auto& [report_id, usages] : report_id_usages_map) {
-            for (auto& their : usages) {
-                if (their.usage_def.state != NULL) {
-                    their.usage_def.state = find_state(interface, their.usage, false);
-                    if (their.usage_def.is_relative && (their.usage_def.state != NULL)) {
-                        relative_usages.push_back(their.usage_def.state);
+    // Now we know the states, we can make the lists of what to read from each report:
+    // once to count, once to fill them in.
+    auto make_report_inputs = [&](bool fill, size_t& nreports, size_t& nused, size_t& nranges, size_t& nrollovers) {
+        nreports = nused = nranges = nrollovers = 0;
+        report_inputs_t* current = NULL;
+        bool have_current = false;
+        uint16_t current_interface = 0;
+        uint8_t current_report_id = 0;
+        uint16_t k = 0;
+        for (auto itf = device_interfaces_begin(); itf != device_interfaces_end(); itf++) {
+            uint16_t interface = itf->interface;
+            device_inputs_t inputs = device_inputs(interface);
+            for (auto const& input : inputs) {
+                uint16_t offset = &input - inputs.first;
+                uint8_t report_id = input.report_id;
+                // The report's entry, made when it first has something. NULL when counting.
+                auto report = [&]() -> report_inputs_t* {
+                    if (!have_current || (current_interface != interface) || (current_report_id != report_id)) {
+                        have_current = true;
+                        current_interface = interface;
+                        current_report_id = report_id;
+                        nreports++;
+                        if (fill) {
+                            report_inputs.push_back((report_inputs_t){
+                                .interface = interface,
+                                .report_id = report_id,
+                                .first_used = (uint16_t) used_inputs.size(),
+                                .first_range = (uint16_t) range_states.size(),
+                                .first_rollover = (uint16_t) rollover_usages.size(),
+                            });
+                            current = &report_inputs.back();
+                        }
+                    }
+                    return current;
+                };
+                bool want_state = get_bit(want_state_bits, k);
+                bool want_raw = get_bit(want_raw_bits, k);
+                usage_def_t usage_def = unpack_input(input);
+                if (input.range == 0) {
+                    if (want_state || want_raw) {
+                        nused++;
+                        if (fill) {
+                            used_input_t used = {
+                                .usage = input.usage,
+                                .offset = offset,
+                                .flags = (uint8_t) ((should_scale_input(usage_def) ? USED_INPUT_SCALED : 0) |
+                                                    (usage_def.is_array ? USED_INPUT_ARRAY : 0)),
+                                .state = want_state ? find_state(interface, input.usage, false) : NULL,
+                                .raw_state = want_raw ? find_state(interface, input.usage, true) : NULL,
+                            };
+                            if (usage_def.is_relative && (used.state != NULL)) {
+                                relative_usages.push_back(used.state);
+                            }
+                            report()->nused++;
+                            used_inputs.push_back(used);
+                        } else {
+                            report();
+                        }
+                    }
+                    if (input.usage == ROLLOVER_USAGE) {
+                        nrollovers++;
+                        if (fill) {
+                            report()->nrollovers++;
+                            rollover_usages.push_back(usage_def);
+                        } else {
+                            report();
+                        }
+                    }
+                } else {  // array range
+                    // The usages that this input gave refs for (refs is sorted by key).
+                    uint64_t first_key = interface_state_key(interface, input.usage, false);
+                    auto ref = std::lower_bound(refs.begin(), refs.end(), first_key, [](const pending_ref_t& ref, uint64_t key) {
+                        return key_slot_key(ref.key_slot) < key;
+                    });
+                    uint32_t last_usage = 0;
+                    bool any = false;
+                    for (; (ref != refs.end()) && (key_slot_key(ref->key_slot) < first_key + input.range); ref++) {
+                        uint32_t usage = key_slot_key(ref->key_slot) & 0xFFFFFFFF;
+                        if (!ref->range || (ref->neutral != k) || (any && (usage == last_usage))) {
+                            continue;
+                        }
+                        any = true;
+                        last_usage = usage;
+                        nranges++;
+                        if (fill) {
+                            report()->nranges++;
+                            range_states.push_back({ .usage = usage, .state = input_state + key_slot_slot(ref->key_slot) });
+                        } else {
+                            report();
+                        }
+                    }
+                    if (want_state) {
+                        nused++;
+                        if (fill) {
+                            report()->nused++;
+                            used_inputs.push_back((used_input_t){
+                                .usage = input.usage,
+                                .offset = offset,
+                                .flags = USED_INPUT_ARRAY,
+                            });
+                        } else {
+                            report();
+                        }
+                    }
+                    if ((ROLLOVER_USAGE >= input.usage) && (ROLLOVER_USAGE - input.usage < input.range)) {
+                        nrollovers++;
+                        if (fill) {
+                            report()->nrollovers++;
+                            rollover_usages.push_back((usage_def_t){
+                                .size = usage_def.size,
+                                .bitpos = usage_def.bitpos,
+                                .is_array = true,
+                                .index = usage_def.logical_minimum + ROLLOVER_USAGE - input.usage,
+                                .count = usage_def.count,
+                            });
+                        } else {
+                            report();
+                        }
                     }
                 }
-                if (their.usage_def.raw_state != NULL) {
-                    their.usage_def.raw_state = find_state(interface, their.usage, true);
-                }
+                k++;
             }
         }
+    };
+    size_t nreports, nused, nranges, nrollovers;
+    make_report_inputs(false, nreports, nused, nranges, nrollovers);
+    report_inputs.reserve(nreports);  // exactly, current points into it
+    used_inputs.reserve(nused);
+    range_states.reserve(nranges);
+    rollover_usages.reserve(nrollovers);
+    make_report_inputs(true, nreports, nused, nranges, nrollovers);
+    for (auto& inputs : report_inputs) {
+        // read_input_range() looks states up with a binary search, but a report can have
+        // more than one array range (keys and consumer keys, say), in any order
+        std::sort(range_states.begin() + inputs.first_range, range_states.begin() + inputs.first_range + inputs.nranges, [](const range_state_t& a, const range_state_t& b) {
+            return a.usage < b.usage;
+        });
+        // Some keyboards have the same usage as both non-array and array inputs.
+        // By reading the non-array ones first we get the right result regardless of which they actually use.
+        std::sort(used_inputs.begin() + inputs.first_used, used_inputs.begin() + inputs.first_used + inputs.nused, [](const used_input_t& a, const used_input_t& b) {
+            return (a.flags & USED_INPUT_ARRAY) < (b.flags & USED_INPUT_ARRAY);
+        });
     }
-    for (auto& [interface, report_id_states_map] : array_range_usages) {
-        for (auto& [report_id, range_states] : report_id_states_map) {
-            for (auto& range_state : range_states) {
-                range_state.state = find_state(interface, range_state.usage, false);
-            }
-            // read_input_range() looks states up with a binary search, but a report can have
-            // more than one array range (keys and consumer keys, say), in any order
-            std::sort(range_states.begin(), range_states.end(), [](const range_state_t& a, const range_state_t& b) {
-                return a.usage < b.usage;
-            });
-            range_states.erase(std::remove_if(range_states.begin(), range_states.end(), [](const range_state_t& range_state) {
-                return range_state.state == NULL;
-            }),
-                range_states.end());
-        }
-    }
+    std::sort(report_inputs.begin(), report_inputs.end(), [](const report_inputs_t& a, const report_inputs_t& b) {
+        return std::tie(a.interface, a.report_id) < std::tie(b.interface, b.report_id);
+    });
+
     midi_states.clear();
     for (auto const& ref : refs) {
         uint64_t key = key_slot_key(ref.key_slot);
@@ -3070,7 +3228,7 @@ void update_their_descriptor_derivates() {
         if (pending.list->count == 0) {
             pending.list->offset = input_refs.size();
             // Devices whose inputs we add up should agree on this; if they don't, the first one wins.
-            pending.list->neutral = pending.neutral;
+            pending.list->neutral = pending.neutral_value();
             // Lists that only buttons feed are 0/1.
             if (pending.list->merge == Merge::SUM) {
                 pending.list->merge = pending.binary ? Merge::ANY : Merge::SUM;
@@ -3160,16 +3318,6 @@ void update_their_descriptor_derivates() {
         rev_map.ndevice_usages = device_out_usages.data() + device_out_usages.size() - rev_map.first_device_usage;
     }
 
-    // Some keyboards have the same usage as both non-array and array inputs.
-    // By reading the non-array ones first we get the right result regardless of which they actually use.
-    for (auto& [interface, report_id_usages_map] : their_used_usages) {
-        for (auto& [report_id, usages_vector] : report_id_usages_map) {
-            std::sort(usages_vector.begin(), usages_vector.end(),
-                [](const usage_usage_def_t& a, const usage_usage_def_t& b) {
-                    return (a.usage_def.is_array < b.usage_def.is_array);
-                });
-        }
-    }
 }
 
 void parse_our_descriptor() {
