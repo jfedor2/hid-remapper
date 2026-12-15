@@ -739,24 +739,17 @@ static input_list_t* find_input_list(uint32_t usage, uint16_t port, bool raw, bo
     return (search != input_lists.end()) ? &search->second : NULL;
 }
 
-static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, bool assign_if_absent = false, bool raw = false, bool passthrough = false, Derived derived = INPUT, uint8_t tlc = 0) {
+static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, bool raw = false, bool passthrough = false, Derived derived = INPUT, uint8_t tlc = 0) {
     uint64_t key = state_slot_key(usage, port, raw, passthrough, derived, tlc);
     auto search = input_lists.find(key);
     if (search != input_lists.end()) {
         return &search->second;
     }
-    if (assign_if_absent) {
-        const input_list_t* list = assign_input_list(usage, port, raw, passthrough, derived, tlc);
-        if (list != NULL) {
-            their_descriptor_updated = true;  // so that devices that have it add themselves
-        }
-        return list;
-    }
     return NULL;
 }
 
 static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint16_t port, uint8_t tlc = 0) {
-    return get_input_list(usage, port, false, false, false, derived, tlc);
+    return get_input_list(usage, port, false, false, derived, tlc);
 }
 
 // Our own state for an input that doesn't come from devices, for writing to it.
@@ -764,7 +757,7 @@ inline int32_t* get_state_ptr(uint32_t usage, uint16_t port, bool raw = false, D
     if (!is_own_input(usage, derived, tlc)) {
         return NULL;
     }
-    const input_list_t* list = get_input_list(usage, port, false, raw, false, derived, tlc);
+    const input_list_t* list = get_input_list(usage, port, raw, false, derived, tlc);
     return ((list != NULL) && (list->count == 1)) ? input_refs[list->offset] : NULL;
 }
 
@@ -969,6 +962,8 @@ static inline uint64_t target_key(uint8_t tlc, uint16_t port, uint32_t usage) {
     return ((uint64_t) tlc << 48) | ((uint64_t) port << 32) | usage;
 }
 
+int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run);
+
 void set_mapping_from_config() {
     // All the sources, grouped by target further down. With a lot of mappings this is
     // big, so it only has what we can't get from the mapping later.
@@ -1141,6 +1136,13 @@ void set_mapping_from_config() {
         add_mapped_on_layers(source_tlc, mapping.source_usage, layer_mask);  // usage mapped on any port is considered to be mapped
     }
 
+    // The lists the expressions read, as they'd find them in the first frame.
+    port_register = 0;
+    for (uint16_t i = 0; i < expressions.size(); i++) {
+        eval_expr(i, 0, true);
+    }
+    port_register = 0;
+
     my_mutex_enter(MutexId::MACROS);
     validate_macros();
     // Queued macros' indexes are the old config's.
@@ -1178,7 +1180,7 @@ void set_mapping_from_config() {
         uint16_t port = (key >> 32) & 0xFFFF;
         uint8_t tlc = key >> 48;
         tap_hold_usages.push_back((tap_hold_usage_t){
-            .input = get_input_list(usage, port, false, false, false, INPUT, tlc),
+            .input = get_input_list(usage, port, false, false, INPUT, tlc),
             .tap_state = get_state_ptr(usage, port, false, TAP, tlc),
             .hold_state = get_state_ptr(usage, port, false, HOLD, tlc),
             .tap_or_hold_state = get_state_ptr(usage, port, false, TAP_OR_HOLD, tlc),
@@ -1500,7 +1502,19 @@ struct stack_value_t {
     }
 };
 
-int32_t eval_expr(uint16_t expr, uint64_t now) {
+// An expression's input state ops read the list they find the first time, so the
+// usages and ports they read are as good as constants. We find out what they are
+// with a dry run when the config changes (see set_mapping_from_config()).
+static const input_list_t* expr_input(const stack_value_t& usage, bool raw, bool dry_run) {
+    if (dry_run) {
+        return assign_input_list(usage, port_register, raw, false, INPUT, usage.tlc);
+    }
+    return find_input_list(usage, port_register, raw, false, usage.tlc);
+}
+
+// With dry_run, it only assigns the input lists the expression reads, it doesn't
+// store, print or monitor anything.
+int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run) {
     static stack_value_t stack[STACK_SIZE];
     bool debug = false;
     int16_t ptr = -1;
@@ -1519,7 +1533,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 break;
             case Op::INPUT_STATE_RAW:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], true, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
@@ -1551,7 +1565,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 break;
             case Op::INPUT_STATE_BINARY:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], false, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input) * 1000 : 0;
                 break;
@@ -1569,8 +1583,10 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 stack[ptr] = cosf((float) stack[ptr] * 3.14159265f / 180000.0f) * 1000;
                 break;
             case Op::DEBUG:
-                debug = true;
-                printf("\nexpr %d\n", expr + 1);
+                if (!dry_run) {
+                    debug = true;
+                    printf("\nexpr %d\n", expr + 1);
+                }
                 break;
             case Op::AUTO_REPEAT:
                 // Relative outputs always repeat; the op stays for existing expressions.
@@ -1623,19 +1639,19 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 break;
             case Op::PREV_INPUT_STATE_RAW:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], true, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE_BINARY:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], false, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? !!input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
             case Op::STORE: {
                 int32_t reg_number = stack[ptr] / 1000 - 1;
-                if ((reg_number >= 0) && (reg_number < (int32_t) registers.size())) {
+                if (!dry_run && (reg_number >= 0) && (reg_number < (int32_t) registers.size())) {
                     registers[reg_number] = stack[ptr - 1];
                 }
                 ptr -= 2;
@@ -1675,13 +1691,13 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 break;
             case Op::INPUT_STATE_FP32:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], true, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input) : 0;
                 break;
             case Op::PREV_INPUT_STATE_FP32:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, true, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], true, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? 1000.0f * input_float(elem.input, PREV_STATE_OFFSET) : 0;
                 break;
@@ -1714,7 +1730,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
             case Op::MONITOR:
                 // The value will show up *1000, but that's okay, we don't
                 // want to lose the fractional part.
-                if (monitor_enabled) {
+                if (monitor_enabled && !dry_run) {
                     uint8_t tlc = stack[ptr].tlc;
                     uint64_t monitor_key = ((uint64_t) tlc << 32) | (uint32_t) stack[ptr];
                     if (stack[ptr - 1] != monitor_input_state[monitor_key]) {
@@ -1733,7 +1749,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 ptr--;
                 break;
             case Op::PRINT_IF:
-                if (stack[ptr] != 0) {
+                if (!dry_run && (stack[ptr] != 0)) {
                     printf("%ld\n", (long) stack[ptr - 1].val);
                 }
                 ptr -= 2;
@@ -1762,13 +1778,13 @@ int32_t eval_expr(uint16_t expr, uint64_t now) {
                 break;
             case Op::INPUT_STATE:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], false, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input) * 1000 : 0;
                 break;
             case Op::PREV_INPUT_STATE:
                 if (elem.input == NULL) {
-                    elem.input = get_input_list(stack[ptr], port_register, true, false, false, INPUT, stack[ptr].tlc);
+                    elem.input = expr_input(stack[ptr], false, dry_run);
                 }
                 stack[ptr] = (elem.input != NULL) ? input_value(elem.input, PREV_STATE_OFFSET) * 1000 : 0;
                 break;
@@ -1922,7 +1938,7 @@ void process_mapping() {
     // XXX should we do this before or after tap-hold/sticky/layer logic?
     port_register = 0;
     for (uint16_t i = 0; i < expressions.size(); i++) {
-        int32_t result = eval_expr(i, frame_counter);
+        int32_t result = eval_expr(i, frame_counter, false);
         int32_t* state_ptr = get_state_ptr(EXPR_USAGE_PAGE | (i + 1), 0);
         if (state_ptr != NULL) {
             *state_ptr = result;
