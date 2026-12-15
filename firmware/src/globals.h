@@ -7,7 +7,6 @@
 #include "our_descriptor.h"
 #include "types.h"
 
-extern std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>> their_usages;          // dev_addr+interface -> report_id -> usage -> usage_def
 extern std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>> their_out_usages;      // dev_addr+interface -> report_id -> usage -> usage_def
 extern std::unordered_map<uint16_t, std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>> their_feature_usages;  // dev_addr+interface -> report_id -> usage -> usage_def
 

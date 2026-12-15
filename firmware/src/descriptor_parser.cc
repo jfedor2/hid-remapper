@@ -4,6 +4,8 @@
 #include <vector>
 
 #include "descriptor_parser.h"
+#include "device_inputs.h"
+#include "message_log.h"
 #include "globals.h"
 #include "platform.h"
 #include "quirks.h"
@@ -118,18 +120,153 @@ static void add_synthetic_dpad_usages(std::unordered_map<uint8_t, std::unordered
     }
 }
 
+static packed_input_t device_input_pool[DEVICE_INPUTS_MAX];
+static uint16_t device_inputs_in_use = 0;
+// in no particular order
+static device_interface_t device_interface_list[33];  // interface_index() has room for 32, and OUR_OUT_INTERFACE
+static uint8_t ndevice_interfaces = 0;
+
+usage_def_t unpack_input(const packed_input_t& input) {
+    return (usage_def_t){
+        .report_id = input.report_id,
+        .size = input.size,
+        .bitpos = input.bitpos,
+        .is_relative = (input.flags & DEVICE_INPUT_RELATIVE) != 0,
+        .is_array = (input.flags & DEVICE_INPUT_ARRAY) != 0,
+        .tlc = input.tlc,
+        .logical_minimum = input.logical_minimum,
+        .logical_maximum = input.logical_maximum,
+        .index = (input.flags & DEVICE_INPUT_INDEX_MASK) ? 0 : input.index,
+        .count = input.count,
+        .usage_maximum = input.range ? input.usage + input.range - 1 : 0,
+        .index_mask = (uint16_t) ((input.flags & DEVICE_INPUT_INDEX_MASK) ? input.index : 0),
+    };
+}
+
+static device_interface_t* find_device_interface(uint16_t interface) {
+    for (uint8_t i = 0; i < ndevice_interfaces; i++) {
+        if (device_interface_list[i].interface == interface) {
+            return &device_interface_list[i];
+        }
+    }
+    return nullptr;
+}
+
+device_inputs_t device_inputs(uint16_t interface) {
+    device_interface_t* itf = find_device_interface(interface);
+    if (itf == nullptr) {
+        return { device_input_pool, device_input_pool };
+    }
+    return { device_input_pool + itf->first, device_input_pool + itf->first + itf->count };
+}
+
+device_inputs_t device_inputs(uint16_t interface, uint8_t report_id) {
+    device_inputs_t all = device_inputs(interface);
+    auto first = std::lower_bound(all.first, all.last, report_id, [](const packed_input_t& a, uint8_t id) { return a.report_id < id; });
+    auto last = std::upper_bound(first, all.last, report_id, [](uint8_t id, const packed_input_t& a) { return id < a.report_id; });
+    return { first, last };
+}
+
+const device_interface_t* device_interfaces_begin() {
+    return device_interface_list;
+}
+
+const device_interface_t* device_interfaces_end() {
+    return device_interface_list + ndevice_interfaces;
+}
+
+uint16_t device_inputs_used() {
+    return device_inputs_in_use;
+}
+
+void device_inputs_erase(uint16_t interface) {
+    device_interface_t* itf = find_device_interface(interface);
+    if (itf == nullptr) {
+        return;
+    }
+    uint16_t first = itf->first;
+    uint16_t count = itf->count;
+    memmove(device_input_pool + first, device_input_pool + first + count, (device_inputs_in_use - first - count) * sizeof(packed_input_t));
+    device_inputs_in_use -= count;
+    for (uint8_t i = 0; i < ndevice_interfaces; i++) {
+        if (device_interface_list[i].first > first) {
+            device_interface_list[i].first -= count;
+        }
+    }
+    *itf = device_interface_list[--ndevice_interfaces];
+}
+
+uint32_t pack_inputs(packed_input_t* inputs, uint16_t room, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, uint16_t* npacked) {
+    uint16_t n = 0;
+    uint32_t dropped = 0;
+    for (auto const& [report_id, usages] : usage_map) {
+        for (auto const& [usage, usage_def] : usages) {
+            if (n >= room) {
+                dropped++;
+                continue;
+            }
+            uint32_t range = 0;
+            if (usage_def.usage_maximum != 0) {
+                range = std::min<uint32_t>(usage_def.usage_maximum - usage + 1, 0xFFFF);
+            }
+            bool masked = usage_def.index_mask != 0;
+            inputs[n++] = (packed_input_t){
+                .usage = usage,
+                .logical_minimum = usage_def.logical_minimum,
+                .logical_maximum = usage_def.logical_maximum,
+                .index = masked ? usage_def.index_mask : usage_def.index,
+                .bitpos = usage_def.bitpos,
+                .count = (uint16_t) std::min<uint32_t>(usage_def.count, 0xFFFF),
+                .range = (uint16_t) range,
+                .size = usage_def.size,
+                .report_id = report_id,
+                .tlc = usage_def.tlc,
+                .flags = (uint8_t) ((usage_def.is_relative ? DEVICE_INPUT_RELATIVE : 0) |
+                                    (usage_def.is_array ? DEVICE_INPUT_ARRAY : 0) |
+                                    (masked ? DEVICE_INPUT_INDEX_MASK : 0)),
+            };
+        }
+    }
+    std::sort(inputs, inputs + n, [](const packed_input_t& a, const packed_input_t& b) {
+        return (a.report_id != b.report_id) ? (a.report_id < b.report_id) : (a.usage < b.usage);
+    });
+    *npacked = n;
+    return dropped;
+}
+
+uint32_t device_inputs_set(uint16_t interface, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map) {
+    device_inputs_erase(interface);
+    if (ndevice_interfaces >= sizeof(device_interface_list) / sizeof(device_interface_list[0])) {
+        return 1;
+    }
+    uint16_t first = device_inputs_in_use;
+    uint16_t n;
+    uint32_t dropped = pack_inputs(device_input_pool + first, DEVICE_INPUTS_MAX - first, usage_map, &n);
+    device_inputs_in_use += n;
+    if (n > 0) {
+        device_interface_list[ndevice_interfaces++] = { .interface = interface, .first = first, .count = (uint16_t) (device_inputs_in_use - first) };
+    }
+    return dropped;
+}
+
 void parse_descriptor(uint16_t vendor_id, uint16_t product_id, const uint8_t* report_descriptor, int len, uint16_t interface, uint8_t itf_num) {
     my_mutex_enter(MutexId::THEIR_USAGES);
+    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> usage_map;
     auto their_report_sizes_map = parse_descriptor(
-        their_usages[interface],
+        usage_map,
         their_out_usages[interface],
         their_feature_usages[interface],
         has_report_id_theirs[interface],
         report_descriptor,
         len);
-    apply_quirks(vendor_id, product_id, their_usages[interface], report_descriptor, len, itf_num);
+    apply_quirks(vendor_id, product_id, usage_map, report_descriptor, len, itf_num);
     assign_interface_index(interface);
-    add_synthetic_dpad_usages(their_usages[interface]);
+    add_synthetic_dpad_usages(usage_map);
+    uint32_t dropped = device_inputs_set(interface, usage_map);
+    if (dropped > 0) {
+        log_message(LogType::GENERAL, "Too many inputs, %lu of %04x:%04x's ignored", (unsigned long) dropped, vendor_id, product_id);
+    }
+    usage_map.clear();
 
     for (auto const& [report_id, size] : their_report_sizes_map[ReportType::OUTPUT]) {
         out_report_sizes[(interface << 16) | report_id] = size;
@@ -656,16 +793,16 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
 void clear_descriptor_data(uint8_t dev_addr) {
     my_mutex_enter(MutexId::THEIR_USAGES);
 
-    for (auto it = their_usages.cbegin(); it != their_usages.cend();) {
+    for (auto it = has_report_id_theirs.cbegin(); it != has_report_id_theirs.cend();) {
         uint16_t dev_addr_interface = it->first;
-        if (dev_addr_interface >> 8 == dev_addr) {
-            has_report_id_theirs.erase(dev_addr_interface);
-
-            uint8_t index = interface_index[dev_addr_interface];
-            interface_index.erase(dev_addr_interface);
-            interface_index_in_use &= ~(1 << index);
-
-            it = their_usages.erase(it);
+        if ((dev_addr_interface != OUR_OUT_INTERFACE) && (dev_addr_interface >> 8 == dev_addr)) {
+            auto index_search = interface_index.find(dev_addr_interface);
+            if (index_search != interface_index.end()) {
+                interface_index_in_use &= ~(1 << index_search->second);
+                interface_index.erase(index_search);
+            }
+            device_inputs_erase(dev_addr_interface);
+            it = has_report_id_theirs.erase(it);
         } else {
             it++;
         }

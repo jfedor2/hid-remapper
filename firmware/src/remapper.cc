@@ -13,6 +13,7 @@
 #include "config.h"
 #include "crc.h"
 #include "descriptor_parser.h"
+#include "device_inputs.h"
 #include "globals.h"
 #include "message_log.h"
 #include "our_descriptor.h"
@@ -983,9 +984,7 @@ void set_mapping_from_config() {
         for (auto const& array_usage : our_array_range_usages) {
             max_sources += array_usage.usage_def.usage_maximum - array_usage.usage + 1;
         }
-        for (auto const& [report_id, usage_map] : their_usages[OUR_OUT_INTERFACE]) {
-            max_sources += usage_map.size();
-        }
+        max_sources += device_inputs(OUR_OUT_INTERFACE).size();
     }
     sources_list.reserve(max_sources);
 
@@ -1186,8 +1185,9 @@ void set_mapping_from_config() {
             }
         }
 
-        for (auto const& [report_id, usage_map] : their_usages[OUR_OUT_INTERFACE]) {
-            for (auto const& [usage, usage_def] : usage_map) {
+        for (auto const& input : device_inputs(OUR_OUT_INTERFACE)) {
+            {
+                uint32_t usage = input.usage;
                 uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(usage, 0);
                 if (unmapped_layers) {
                     const input_list_t* input = assign_input_list(usage, 0, false, true);
@@ -2472,7 +2472,7 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
         // The monitor report only has room for so many inputs. Buttons go first so
         // that inputs that change all the time (noisy sticks, gyros) can't crowd
         // them out. The rest take turns: we start at a different place each time.
-        auto const& usage_map = their_usages[interface][report_id];
+        device_inputs_t inputs = device_inputs(interface, report_id);
         auto is_button = [](usage_def_t const& usage_def) {
             return !usage_def.is_relative && ((usage_def.size == 1) || usage_def.is_array);
         };
@@ -2484,27 +2484,30 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
             }
         };
 
-        for (auto const& [their_usage, their_usage_def] : usage_map) {
+        for (auto const& input : inputs) {
+            usage_def_t their_usage_def = unpack_input(input);
             if (is_button(their_usage_def)) {
-                monitor_one(their_usage, their_usage_def);
+                monitor_one(input.usage, their_usage_def);
             }
         }
 
-        uint16_t n = usage_map.size();
+        uint16_t n = inputs.size();
         uint16_t start = (n > 0) ? (monitor_rotation++ % n) : 0;
         uint16_t i = 0;
-        for (auto const& [their_usage, their_usage_def] : usage_map) {
+        for (auto const& input : inputs) {
+            usage_def_t their_usage_def = unpack_input(input);
             if ((i++ >= start) && !is_button(their_usage_def)) {
-                monitor_one(their_usage, their_usage_def);
+                monitor_one(input.usage, their_usage_def);
             }
         }
         i = 0;
-        for (auto const& [their_usage, their_usage_def] : usage_map) {
+        for (auto const& input : inputs) {
             if (i++ >= start) {
                 break;
             }
+            usage_def_t their_usage_def = unpack_input(input);
             if (!is_button(their_usage_def)) {
-                monitor_one(their_usage, their_usage_def);
+                monitor_one(input.usage, their_usage_def);
             }
         }
     }
@@ -2663,11 +2666,9 @@ static uint8_t register_default_value(const reverse_mapping_t& rev_map) {
 
 static void update_their_usages_rle() {
     scratch_list<tlc_range_t> ranges;
-    for (auto const& [interface, report_id_usage_map] : their_usages) {
-        for (auto const& [report_id, usage_map] : report_id_usage_map) {
-            for (auto const& [usage, usage_def] : usage_map) {
-                ranges.push_back({ usage, (usage_def.usage_maximum != 0) ? usage_def.usage_maximum : usage, usage_def.tlc });
-            }
+    for (auto itf = device_interfaces_begin(); itf != device_interfaces_end(); itf++) {
+        for (auto const& input : device_inputs(itf->interface)) {
+            ranges.push_back({ input.usage, input.usage + (input.range ? input.range - 1 : 0), input.tlc });
         }
     }
     their_usages_rle.clear();
@@ -2807,72 +2808,74 @@ void update_their_descriptor_derivates() {
         }
     };
 
-    for (auto& [interface, report_id_usage_map] : their_usages) {
+    for (auto itf = device_interfaces_begin(); itf != device_interfaces_end(); itf++) {
+        uint16_t interface = itf->interface;
         auto port_search = interface_ports.find(interface);
         find_ports((port_search != interface_ports.end()) ? port_search->second : 0);
-        for (auto& [report_id, usage_map] : report_id_usage_map) {
-            for (auto [usage, usage_def] : usage_map) {
-                usage_def.should_be_scaled = should_scale_input(usage_def);
-                bool binary = (usage_def.size == 1) || usage_def.is_array;
-                if (usage_def.usage_maximum == 0) {
-                    find_lists(usage, usage_def.tlc, passthrough_compatible(usage, usage_def.tlc));
-                    bool any_scaled = !scaled_lists.empty();
-                    bool any_raw = !raw_lists.empty();
-                    // Only absolute values that we scale have a raw value that's different.
-                    // Arrays are binary (read_input() writes 0 or 1 to the state), whatever
-                    // their logical range.
-                    bool separate_raw = usage_def.should_be_scaled && !binary;
-                    int32_t scaled_neutral = input_neutral(usage, usage_def, false);
-                    int32_t raw_neutral = input_neutral(usage, usage_def, true);
-                    usage_def.state = (any_scaled || (any_raw && !separate_raw)) ? pending_state : NULL;
-                    usage_def.raw_state = (any_raw && separate_raw) ? pending_state : NULL;
+        for (auto const& input : device_inputs(interface)) {
+            uint8_t report_id = input.report_id;
+            uint32_t usage = input.usage;
+            usage_def_t usage_def = unpack_input(input);
+            usage_def.should_be_scaled = should_scale_input(usage_def);
+            bool binary = (usage_def.size == 1) || usage_def.is_array;
+            if (usage_def.usage_maximum == 0) {
+                find_lists(usage, usage_def.tlc, passthrough_compatible(usage, usage_def.tlc));
+                bool any_scaled = !scaled_lists.empty();
+                bool any_raw = !raw_lists.empty();
+                // Only absolute values that we scale have a raw value that's different.
+                // Arrays are binary (read_input() writes 0 or 1 to the state), whatever
+                // their logical range.
+                bool separate_raw = usage_def.should_be_scaled && !binary;
+                int32_t scaled_neutral = input_neutral(usage, usage_def, false);
+                int32_t raw_neutral = input_neutral(usage, usage_def, true);
+                usage_def.state = (any_scaled || (any_raw && !separate_raw)) ? pending_state : NULL;
+                usage_def.raw_state = (any_raw && separate_raw) ? pending_state : NULL;
 
-                    auto add_refs = [&](const std::vector<input_list_t*>& lists, bool raw, int16_t neutral) {
-                        uint64_t key = key_slot(interface_state_key(interface, usage, raw), NO_SLOT);
-                        for (input_list_t* list : lists) {
-                            refs.push_back({ key, list, neutral, usage_def.is_relative, binary });
-                        }
-                    };
-                    add_refs(scaled_lists, false, scaled_neutral);
-                    add_refs(raw_lists, separate_raw, raw_neutral);
+                auto add_refs = [&](const std::vector<input_list_t*>& lists, bool raw, int16_t neutral) {
+                    uint64_t key = key_slot(interface_state_key(interface, usage, raw), NO_SLOT);
+                    for (input_list_t* list : lists) {
+                        refs.push_back({ key, list, neutral, usage_def.is_relative, binary });
+                    }
+                };
+                add_refs(scaled_lists, false, scaled_neutral);
+                add_refs(raw_lists, separate_raw, raw_neutral);
 
-                    if ((usage_def.state != NULL) || (usage_def.raw_state != NULL)) {
-                        their_used_usages[interface][report_id].push_back((usage_usage_def_t){
-                            .usage = usage,
-                            .usage_def = usage_def,
+                if ((usage_def.state != NULL) || (usage_def.raw_state != NULL)) {
+                    their_used_usages[interface][report_id].push_back((usage_usage_def_t){
+                        .usage = usage,
+                        .usage_def = usage_def,
+                    });
+                }
+                if (usage == ROLLOVER_USAGE) {
+                    rollover_usages[interface][report_id].push_back(usage_def);
+                }
+            } else {  // usage_maximum != 0, array range usage
+                bool any_used = false;
+                for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
+                    find_lists(actual_usage, usage_def.tlc, passthrough_compatible(actual_usage, usage_def.tlc));
+                    scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
+                    if (!scaled_lists.empty()) {
+                        array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = pending_state });
+                        any_used = true;
+                    }
+                    for (input_list_t* list : scaled_lists) {
+                        refs.push_back({ key_slot(interface_state_key(interface, actual_usage, false), NO_SLOT), list, 0, false, true });
+                    }
+                    if (actual_usage == ROLLOVER_USAGE) {
+                        rollover_usages[interface][report_id].push_back((usage_def_t){
+                            .size = usage_def.size,
+                            .bitpos = usage_def.bitpos,
+                            .is_array = true,
+                            .index = usage_def.logical_minimum + actual_usage - usage,
+                            .count = usage_def.count,
                         });
                     }
-                    if (usage == ROLLOVER_USAGE) {
-                        rollover_usages[interface][report_id].push_back(usage_def);
-                    }
-                } else {  // usage_maximum != 0, array range usage
-                    bool any_used = false;
-                    for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
-                        find_lists(actual_usage, usage_def.tlc, passthrough_compatible(actual_usage, usage_def.tlc));
-                        scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
-                        if (!scaled_lists.empty()) {
-                            array_range_usages[interface][report_id].push_back({ .usage = actual_usage, .state = pending_state });
-                            any_used = true;
-                        }
-                        for (input_list_t* list : scaled_lists) {
-                            refs.push_back({ key_slot(interface_state_key(interface, actual_usage, false), NO_SLOT), list, 0, false, true });
-                        }
-                        if (actual_usage == ROLLOVER_USAGE) {
-                            rollover_usages[interface][report_id].push_back((usage_def_t){
-                                .size = usage_def.size,
-                                .bitpos = usage_def.bitpos,
-                                .is_array = true,
-                                .index = usage_def.logical_minimum + actual_usage - usage,
-                                .count = usage_def.count,
-                            });
-                        }
-                    }
-                    if (any_used) {
-                        their_used_usages[interface][report_id].push_back((usage_usage_def_t){
-                            .usage = usage,
-                            .usage_def = usage_def,
-                        });
-                    }
+                }
+                if (any_used) {
+                    their_used_usages[interface][report_id].push_back((usage_usage_def_t){
+                        .usage = usage,
+                        .usage_def = usage_def,
+                    });
                 }
             }
         }
@@ -3112,10 +3115,11 @@ void update_their_descriptor_derivates() {
 
 void parse_our_descriptor() {
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_feature_usages;
+    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_out_usages;
 
     our_usages.clear();
     our_usages_rle.clear();
-    their_usages.erase(OUR_OUT_INTERFACE);
+    device_inputs_erase(OUR_OUT_INTERFACE);
     has_report_id_theirs.erase(OUR_OUT_INTERFACE);
     our_usages_flat.clear();
     our_tlcs = 0;
@@ -3139,10 +3143,12 @@ void parse_our_descriptor() {
     }
     auto report_sizes_map = parse_descriptor(
         our_usages,
-        their_usages[OUR_OUT_INTERFACE],
+        our_out_usages,
         our_feature_usages,
         has_report_id_theirs[OUR_OUT_INTERFACE],
         descriptor, descriptor_length);
+    device_inputs_set(OUR_OUT_INTERFACE, our_out_usages);
+    our_out_usages.clear();
 
     our_reports.reserve(report_sizes_map[ReportType::INPUT].size());
     for (auto const& [report_id, size] : report_sizes_map[ReportType::INPUT]) {
