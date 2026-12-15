@@ -152,7 +152,71 @@ uint32_t used_state_slots = 0;           // how many have ever been handed out s
 std::vector<int32_t*> free_state_slots;  // returned by devices that were unplugged
 
 // Everything that's read as an input, by state_slot_key(). See input_list_t.
-std::unordered_map<uint64_t, input_list_t> input_lists;
+// Tables keep pointers to the lists, so they stay where they are until the config
+// changes: in chunks, in the order they were added, with an index sorted by key.
+struct keyed_input_list_t {
+    uint64_t key;
+    input_list_t list;
+};
+
+class input_lists_t {
+    static constexpr uint16_t CHUNK_SIZE = 32;
+    std::vector<keyed_input_list_t*> chunks;
+    std::vector<uint16_t> order;  // sorted by key
+
+    keyed_input_list_t& at(uint16_t i) const {
+        return chunks[i / CHUNK_SIZE][i % CHUNK_SIZE];
+    }
+
+    std::vector<uint16_t>::iterator lower_bound(uint64_t key) {
+        return std::lower_bound(order.begin(), order.end(), key,
+            [this](uint16_t i, uint64_t key) { return at(i).key < key; });
+    }
+
+public:
+    struct iterator {
+        const input_lists_t* lists;
+        uint16_t i;
+        keyed_input_list_t& operator*() const { return lists->at(i); }
+        iterator& operator++() {
+            i++;
+            return *this;
+        }
+        bool operator!=(const iterator& other) const { return i != other.i; }
+    };
+    iterator begin() const { return { this, 0 }; }
+    iterator end() const { return { this, (uint16_t) order.size() }; }
+
+    ~input_lists_t() { clear(); }
+
+    input_list_t* find(uint64_t key) {
+        auto it = lower_bound(key);
+        return ((it != order.end()) && (at(*it).key == key)) ? &at(*it).list : NULL;
+    }
+
+    // There mustn't be one for the key already.
+    input_list_t* add(uint64_t key, const input_list_t& list) {
+        uint16_t i = order.size();
+        if (i == UINT16_MAX) {
+            return NULL;
+        }
+        if (i % CHUNK_SIZE == 0) {
+            chunks.push_back(new keyed_input_list_t[CHUNK_SIZE]);
+        }
+        at(i) = { key, list };
+        order.insert(lower_bound(key), i);
+        return &at(i).list;
+    }
+
+    void clear() {
+        for (auto chunk : chunks) {
+            delete[] chunk;
+        }
+        std::vector<keyed_input_list_t*>().swap(chunks);
+        std::vector<uint16_t>().swap(order);
+    }
+};
+input_lists_t input_lists;
 std::vector<int32_t*> input_refs;
 
 // What expressions read for tap/hold/sticky states of inputs that don't have them (an empty list).
@@ -703,9 +767,9 @@ static inline bool is_own_input(uint64_t key) {
 // Device inputs' lists are filled in by update_their_descriptor_derivates().
 static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough = false, Derived derived = INPUT, uint8_t tlc = 0) {
     uint64_t key = state_slot_key(usage, port, raw, passthrough, derived, tlc);
-    auto search = input_lists.find(key);
-    if (search != input_lists.end()) {
-        return &search->second;
+    input_list_t* existing = input_lists.find(key);
+    if (existing != NULL) {
+        return existing;
     }
     input_list_t list;
     if (is_own_input(usage, derived, tlc)) {
@@ -721,7 +785,7 @@ static input_list_t* assign_input_list(uint32_t usage, uint16_t port, bool raw, 
         list.neutral = default_neutral(usage);
         list.merge = default_merge(usage);
     }
-    return &input_lists.emplace(key, list).first->second;
+    return input_lists.add(key, list);
 }
 
 static inline uint64_t interface_state_key(uint16_t interface, uint32_t usage, bool raw) {
@@ -735,17 +799,11 @@ static inline uint16_t midi_interface(uint8_t dev_addr) {
 }
 
 static input_list_t* find_input_list(uint32_t usage, uint16_t port, bool raw, bool passthrough, uint8_t tlc = 0) {
-    auto search = input_lists.find(state_slot_key(usage, port, raw, passthrough, INPUT, tlc));
-    return (search != input_lists.end()) ? &search->second : NULL;
+    return input_lists.find(state_slot_key(usage, port, raw, passthrough, INPUT, tlc));
 }
 
 static inline const input_list_t* get_input_list(uint32_t usage, uint16_t port, bool raw = false, bool passthrough = false, Derived derived = INPUT, uint8_t tlc = 0) {
-    uint64_t key = state_slot_key(usage, port, raw, passthrough, derived, tlc);
-    auto search = input_lists.find(key);
-    if (search != input_lists.end()) {
-        return &search->second;
-    }
-    return NULL;
+    return input_lists.find(state_slot_key(usage, port, raw, passthrough, derived, tlc));
 }
 
 static inline const input_list_t* get_derived_input(Derived derived, uint32_t usage, uint16_t port, uint8_t tlc = 0) {
