@@ -213,14 +213,37 @@ struct out_usage_def_t {
     uint32_t array_index;
 };
 
+// A part of an array that's allocated all at once.
+template <typename T>
+struct span_t {
+    T* first;
+    T* last;  // one past
+    T* begin() const { return first; }
+    T* end() const { return last; }
+    size_t size() const { return last - first; }
+};
+
 struct reverse_mapping_t {
     uint32_t target;
     uint8_t default_value = 0;  // should be int32_t theoretically, but currently all defaults fit uint8_t
     uint16_t target_port = 0;  // port_path() of the devices whose outputs it goes to, 0 = all
     bool is_relative = false;
     uint8_t target_tlc = 0;  // canonical_tlc() of the target
-    std::vector<out_usage_def_t> our_usages;
-    std::vector<map_source_t> sources;
+    bool has_own_usage = false;
+    bool to_devices = false;  // the target is (or was) a device's output, see our_usages()
+    uint16_t nsources = 0;
+    uint16_t ndevice_usages = 0;
+    out_usage_def_t own_usage;  // where the value goes if it's not a device's output
+    map_source_t* first_source = nullptr;          // in map_sources
+    out_usage_def_t* first_device_usage = nullptr;  // in device_out_usages
+
+    span_t<map_source_t> sources() const { return { first_source, first_source + nsources }; }
+    span_t<const out_usage_def_t> our_usages() const {
+        if (to_devices) {
+            return { first_device_usage, first_device_usage + ndevice_usages };
+        }
+        return { &own_usage, &own_usage + has_own_usage };
+    }
 };
 
 // Tap and hold states are input states of their own, computed from the

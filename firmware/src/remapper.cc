@@ -59,6 +59,9 @@ const uint8_t resolution_multiplier_masks[] = {
 std::vector<reverse_mapping_t> reverse_mapping;
 std::vector<reverse_mapping_t> reverse_mapping_macros;
 std::vector<reverse_mapping_t> reverse_mapping_layers;
+// All the targets' sources and outputs, so they're not a lot of small allocations.
+std::vector<map_source_t> map_sources;
+std::vector<out_usage_def_t> device_out_usages;  // made again when devices change
 
 // Our own inputs (the usages in our input reports), packed and sorted by report ID and usage,
 // and the ones that aren't array ranges sorted by top-level collection and usage, for lookups.
@@ -982,6 +985,8 @@ void set_mapping_from_config() {
     std::vector<reverse_mapping_t>().swap(reverse_mapping);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_macros);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_layers);
+    std::vector<map_source_t>().swap(map_sources);
+    std::vector<out_usage_def_t>().swap(device_out_usages);
     used_state_slots = 0;
     free_state_slots.clear();
     input_lists.clear();
@@ -1262,6 +1267,7 @@ void set_mapping_from_config() {
     reverse_mapping_macros.reserve(n_macros);
     reverse_mapping_layers.reserve(n_layers);
     reverse_mapping.reserve(n_others);
+    map_sources.reserve(sources_list.size());  // exactly, first_source points into it
 
     for (auto group_start = sources_list.begin(); group_start != sources_list.end();) {
         uint64_t port_target = group_start->target;
@@ -1277,7 +1283,8 @@ void set_mapping_from_config() {
             .target_port = target_port,
             .target_tlc = target_tlc,
         };
-        rev_map.sources.reserve(group_end - group_start);
+        rev_map.first_source = map_sources.data() + map_sources.size();
+        rev_map.nsources = group_end - group_start;
         for (auto it = group_start; it != group_end; it++) {
             map_source_t source = {
                 .usage = target,
@@ -1295,7 +1302,7 @@ void set_mapping_from_config() {
                 source.tap = (mapping.flags & MAPPING_FLAG_TAP) != 0;
                 source.hold = (mapping.flags & MAPPING_FLAG_HOLD) != 0;
             }
-            rev_map.sources.push_back(source);
+            map_sources.push_back(source);
         }
         group_start = group_end;
         if (our_descriptor->default_value != nullptr) {
@@ -1305,49 +1312,54 @@ void set_mapping_from_config() {
             rev_map.default_value = 128;
         }
         if (is_ours(target, target_tlc, GPIO_USAGE_PAGE)) {
-            rev_map.our_usages.push_back((out_usage_def_t){
+            rev_map.own_usage = (out_usage_def_t){
                 .data = gpio_out_state,
                 .len = sizeof(gpio_out_state),
                 .size = 1,
                 .bitpos = (uint16_t) (target & 0xFFFF),
-            });
+            };
+            rev_map.has_own_usage = true;
         } else if (is_ours(target, target_tlc, DIGIPOT_USAGE_PAGE)) {
-            rev_map.our_usages.push_back((out_usage_def_t){
+            rev_map.own_usage = (out_usage_def_t){
                 .data = (uint8_t*) digipot_state,
                 .len = sizeof(digipot_state),
                 .size = 9,
                 .bitpos = (uint16_t) ((target & 0xFFFF) * 16),
-            });
+            };
+            rev_map.has_own_usage = true;
         } else if (is_ours(target, target_tlc, DPAD_USAGE_PAGE) && have_dpad) {
-            rev_map.our_usages.push_back((out_usage_def_t){
+            rev_map.own_usage = (out_usage_def_t){
                 .data = &dpad_state,
                 .len = sizeof(dpad_state),
                 .size = 1,
                 .bitpos = (uint16_t) (((target & 0xFFFF) - 1) & 0x03),
-            });
+            };
+            rev_map.has_own_usage = true;
         } else if (is_ours(target, target_tlc, REGISTER_USAGE_PAGE)) {
             uint16_t number = target & 0xFFFF;
             if ((number >= 1) && (number <= registers.size())) {
-                rev_map.our_usages.push_back((out_usage_def_t){
+                rev_map.own_usage = (out_usage_def_t){
                     .data = (uint8_t*) registers.data(),
                     .len = (uint16_t) (registers.size() * sizeof(registers[0])),
                     .size = 8 * sizeof(registers[0]),
                     .bitpos = (uint16_t) ((number - 1) * 8 * sizeof(registers[0])),
-                });
+                };
+                rev_map.has_own_usage = true;
             }
         } else {
             const usage_usage_def_t* array_usage = find_our_array_usage(target_tlc, target);
             if (array_usage != NULL) {
                 our_report_t* our_report = find_our_report(array_usage->usage_def.report_id);
                 if (our_report != nullptr) {
-                    rev_map.our_usages.push_back((out_usage_def_t){
+                    rev_map.own_usage = (out_usage_def_t){
                         .data = our_report->data(),
                         .len = our_report->size,
                         .size = array_usage->usage_def.size,
                         .bitpos = array_usage->usage_def.bitpos,
                         .array_count = (uint8_t) std::min<uint32_t>(array_usage->usage_def.count, 255),
                         .array_index = array_usage->usage_def.logical_minimum + target - array_usage->usage,
-                    });
+                    };
+                    rev_map.has_own_usage = true;
                 }
             } else {
                 const packed_input_t* found = find_our_usage(target_tlc, target);
@@ -1355,12 +1367,13 @@ void set_mapping_from_config() {
                     const usage_def_t our_usage = unpack_input(*found);
                     our_report_t* our_report = find_our_report(our_usage.report_id);
                     if (our_report != nullptr) {
-                        rev_map.our_usages.push_back((out_usage_def_t){
+                        rev_map.own_usage = (out_usage_def_t){
                             .data = our_report->data(),
                             .len = our_report->size,
                             .size = our_usage.size,
                             .bitpos = our_usage.bitpos,
-                        });
+                        };
+                        rev_map.has_own_usage = true;
                         rev_map.is_relative = our_usage.is_relative;
                     }
                 }
@@ -1863,7 +1876,7 @@ void process_mapping() {
     uint8_t new_layer_state_mask = 0;
     for (auto const& rev_map : reverse_mapping_layers) {
         uint16_t i = rev_map.target & 0xFFFF;
-        for (auto const& map_source : rev_map.sources) {
+        for (auto const& map_source : rev_map.sources()) {
             // Sticky mapping works even if it's not present on the currently active layers.
             if (map_source.sticky
                     ? (mapping_value(map_source.input) & map_source.layer_mask)
@@ -1909,7 +1922,7 @@ void process_mapping() {
         if (!macro.valid || macro.empty()) {
             continue;
         }
-        for (auto const& map_source : rev_map.sources) {
+        for (auto const& map_source : rev_map.sources()) {
             if (!(layer_state_mask & map_source.layer_mask)) {
                 continue;
             }
@@ -1936,7 +1949,7 @@ void process_mapping() {
         uint32_t target = rev_map.target;
         bool register_target = is_ours(target, rev_map.target_tlc, REGISTER_USAGE_PAGE);
         if (rev_map.is_relative) {
-            for (auto& map_source : rev_map.sources) {
+            for (auto& map_source : rev_map.sources()) {
                 if (!has_input(map_source.input)) {
                     continue;
                 }
@@ -1968,7 +1981,7 @@ void process_mapping() {
             }
         } else {  // our_usage is absolute
             int32_t value = rev_map.default_value;
-            for (auto const& map_source : rev_map.sources) {
+            for (auto const& map_source : rev_map.sources()) {
                 if (!has_input(map_source.input)) {
                     continue;
                 }
@@ -2032,7 +2045,7 @@ void process_mapping() {
                 value *= 1000;
             }
             if ((value != rev_map.default_value) || register_target) {
-                for (auto const& out_usage_def : rev_map.our_usages) {
+                for (auto const& out_usage_def : rev_map.our_usages()) {
                     if (out_usage_def.array_count == 0) {
                         uint32_t effective_value = value;
                         if ((out_usage_def.size < 32) && (effective_value > ((1u << out_usage_def.size) - 1))) {
@@ -2678,7 +2691,7 @@ static int32_t input_neutral(uint32_t usage, const usage_def_t& usage_def, bool 
 static uint8_t register_default_value(const reverse_mapping_t& rev_map) {
     int32_t agreed = 0;
     bool first = true;
-    for (auto const& map_source : rev_map.sources) {
+    for (auto const& map_source : rev_map.sources()) {
         int32_t neutral = 0;
         if (!map_source.is_binary && !map_source.is_relative) {
             neutral = map_source.input->neutral;
@@ -3085,7 +3098,7 @@ void update_their_descriptor_derivates() {
     };
 
     auto set_source_kinds = [&list_kind](reverse_mapping_t& rev_map) {
-        for (auto& map_source : rev_map.sources) {
+        for (auto& map_source : rev_map.sources()) {
             if (map_source.sticky || map_source.tap || map_source.hold) {
                 // the states these read are on/off
                 map_source.is_relative = false;
@@ -3107,30 +3120,44 @@ void update_their_descriptor_derivates() {
         set_source_kinds(rev_map);
     }
 
+    // The devices' outputs that a target goes to.
+    auto for_device_outputs = [](const reverse_mapping_t& rev_map, auto&& fn) -> bool {
+        auto search = their_out_usages_flat.find(rev_map.target);
+        if (search == their_out_usages_flat.end()) {
+            return false;
+        }
+        for (auto dev_addr_int_rep_id : search->second) {
+            auto port_search = interface_ports.find(dev_addr_int_rep_id >> 16);
+            uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
+            auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
+            // A target without a top-level collection goes to any device's output.
+            if (port_path_matches(rev_map.target_port, port) &&
+                ((rev_map.target_tlc == 0) || (rev_map.target_tlc == our_usage2.tlc))) {
+                fn((out_usage_def_t){
+                    .data = out_reports[dev_addr_int_rep_id],
+                    .len = out_report_sizes[dev_addr_int_rep_id],
+                    .size = our_usage2.size,
+                    .bitpos = our_usage2.bitpos,
+                });
+            }
+        }
+        return true;
+    };
+    size_t ndevice_out_usages = 0;
+    for (auto const& rev_map : reverse_mapping) {
+        for_device_outputs(rev_map, [&ndevice_out_usages](const out_usage_def_t&) { ndevice_out_usages++; });
+    }
+    std::vector<out_usage_def_t>().swap(device_out_usages);
+    device_out_usages.reserve(ndevice_out_usages);  // exactly, first_device_usage points into it
+
     for (auto& rev_map : reverse_mapping) {
         set_source_kinds(rev_map);
         if (is_ours(rev_map.target, rev_map.target_tlc, REGISTER_USAGE_PAGE)) {
             rev_map.default_value = register_default_value(rev_map);
         }
-        auto search = their_out_usages_flat.find(rev_map.target);
-        if (search != their_out_usages_flat.end()) {
-            rev_map.our_usages.clear();
-            for (auto dev_addr_int_rep_id : search->second) {
-                auto port_search = interface_ports.find(dev_addr_int_rep_id >> 16);
-                uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
-                auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
-                // A target without a top-level collection goes to any device's output.
-                if (port_path_matches(rev_map.target_port, port) &&
-                    ((rev_map.target_tlc == 0) || (rev_map.target_tlc == our_usage2.tlc))) {
-                    rev_map.our_usages.push_back((out_usage_def_t){
-                        .data = out_reports[dev_addr_int_rep_id],
-                        .len = out_report_sizes[dev_addr_int_rep_id],
-                        .size = our_usage2.size,
-                        .bitpos = our_usage2.bitpos,
-                    });
-                }
-            }
-        }
+        rev_map.first_device_usage = device_out_usages.data() + device_out_usages.size();
+        rev_map.to_devices = for_device_outputs(rev_map, [](const out_usage_def_t& out_usage) { device_out_usages.push_back(out_usage); });
+        rev_map.ndevice_usages = device_out_usages.data() + device_out_usages.size() - rev_map.first_device_usage;
     }
 
     // Some keyboards have the same usage as both non-array and array inputs.
