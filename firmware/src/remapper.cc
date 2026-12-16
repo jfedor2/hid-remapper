@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <queue>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -14,6 +13,7 @@
 #include "crc.h"
 #include "descriptor_parser.h"
 #include "device_inputs.h"
+#include "fixed_containers.h"
 #include "globals.h"
 #include "message_log.h"
 #include "our_descriptor.h"
@@ -165,8 +165,12 @@ uint8_t or_items = 0;
 #define PREV_STATE_OFFSET MAX_INPUT_STATES
 
 int32_t input_state[MAX_INPUT_STATES * 2];
-uint32_t used_state_slots = 0;           // how many have ever been handed out since the config was set
-std::vector<int32_t*> free_state_slots;  // returned by devices that were unplugged
+uint32_t used_state_slots = 0;  // how many have ever been handed out since the config was set
+// Slots returned by devices that were unplugged, last returned first. Each free slot's
+// value holds the next one's index, or -1 (process_mapping() copies the values of all the
+// slots to their previous values, nothing else writes a free slot).
+int32_t first_free_state_slot = -1;
+uint32_t nfree_state_slots = 0;
 
 // Everything that's read as an input, by state_slot_key(). See input_list_t.
 // Tables keep pointers to the lists, so they stay where they are until the config
@@ -257,7 +261,7 @@ struct midi_device_t {
 std::vector<midi_device_t> midi_devices;
 std::unordered_map<uint64_t, int32_t*> midi_states;
 
-std::unordered_map<uint64_t, int32_t> accumulated;  // our_usage_key() -> relative movement, * 1000
+static int32_t accumulated[OUR_INPUTS_MAX];  // our_inputs[] -> relative movement, * 1000
 uint8_t layer_state_mask = 1;
 
 kept_array_t<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
@@ -276,7 +280,9 @@ static void forget_kept_tables() {
     }
 }
 
-std::queue<uint16_t> macro_queue;  // indexes of the macros waiting to be played
+// Indexes of the macros waiting to be played. A macro that's triggered when it's full doesn't play.
+#define MACRO_QUEUE_SIZE 64
+fixed_queue<uint16_t, MACRO_QUEUE_SIZE> macro_queue;
 
 // The macro being played and the step it's on, then the macro that step references
 // and the step that one's on, and so on. The last one's step is the one being timed.
@@ -287,7 +293,9 @@ struct macro_frame_t {
     bool started;  // its step's usages were applied before (relative ones only count once)
 };
 
-std::vector<macro_frame_t> macro_stack;
+// Valid macros don't reference themselves, so the most frames there can be is one per
+// macro, plus one for a reference that enter_macro_step() then finds to be too deep.
+fixed_stack<macro_frame_t, MAX_MACROS + 1> macro_stack;
 
 uint32_t reports_received;
 uint32_t reports_sent;
@@ -297,7 +305,66 @@ uint32_t processing_time;
 // new config's expressions aren't evaluated before they're checked.
 std::vector<bool> expression_valid;
 
-std::unordered_map<uint64_t, int32_t> monitor_input_state;  // tlc << 32 | usage -> last value reported
+// The last value the monitor reported for each input (tlc, usage), the ones that aren't
+// zero: a value that goes back to zero is removed. When it's full, a new value isn't
+// recorded, so it's reported again until there's room.
+#define MONITOR_STATES_SIZE 256  // a power of two
+struct monitor_state_t {
+    uint32_t usage;
+    uint8_t tlc;
+    bool used;
+    int32_t value;
+};
+static monitor_state_t monitor_states[MONITOR_STATES_SIZE];
+
+static inline uint16_t monitor_state_home(uint8_t tlc, uint32_t usage) {
+    return ((usage * 2654435761u) ^ (tlc * 40503u)) >> (32 - __builtin_ctz(MONITOR_STATES_SIZE));
+}
+
+static int32_t monitor_state_get(uint8_t tlc, uint32_t usage) {
+    for (uint16_t i = monitor_state_home(tlc, usage);; i = (i + 1) % MONITOR_STATES_SIZE) {
+        const monitor_state_t& entry = monitor_states[i];
+        if (!entry.used) {
+            return 0;
+        }
+        if ((entry.usage == usage) && (entry.tlc == tlc)) {
+            return entry.value;
+        }
+    }
+}
+
+static void monitor_state_set(uint8_t tlc, uint32_t usage, int32_t value) {
+    uint16_t i = monitor_state_home(tlc, usage);
+    uint16_t probes = 0;
+    while (monitor_states[i].used && !((monitor_states[i].usage == usage) && (monitor_states[i].tlc == tlc))) {
+        i = (i + 1) % MONITOR_STATES_SIZE;
+        if (++probes == MONITOR_STATES_SIZE) {
+            return;  // full
+        }
+    }
+    if (value != 0) {
+        if (!monitor_states[i].used && (probes == MONITOR_STATES_SIZE - 1)) {
+            return;  // the last empty entry: keep one, so that lookups end
+        }
+        monitor_states[i] = { .usage = usage, .tlc = tlc, .used = true, .value = value };
+        return;
+    }
+    if (!monitor_states[i].used) {
+        return;
+    }
+    // Remove it, moving up the entries after it that it was in the way of.
+    monitor_states[i].used = false;
+    for (uint16_t j = (i + 1) % MONITOR_STATES_SIZE; monitor_states[j].used; j = (j + 1) % MONITOR_STATES_SIZE) {
+        uint16_t home = monitor_state_home(monitor_states[j].tlc, monitor_states[j].usage);
+        // Can it stay at j? Only if its home is cyclically in (i, j].
+        bool stays = (i < j) ? ((home > i) && (home <= j)) : ((home > i) || (home <= j));
+        if (!stays) {
+            monitor_states[i] = monitor_states[j];
+            monitor_states[j].used = false;
+            i = j;
+        }
+    }
+}
 uint8_t monitor_bytes_queued = 0;
 // Of the last item in the report that's being put together.
 uint16_t monitor_prev_port = 0;
@@ -750,9 +817,12 @@ static bool tlc_groups_compatible(uint8_t tlc1, uint8_t tlc2) {
 }
 
 static int32_t* alloc_state_slot() {
-    if (!free_state_slots.empty()) {
-        int32_t* slot = free_state_slots.back();
-        free_state_slots.pop_back();
+    if (first_free_state_slot >= 0) {
+        int32_t* slot = input_state + first_free_state_slot;
+        first_free_state_slot = *slot;
+        *slot = 0;
+        *(slot + PREV_STATE_OFFSET) = 0;
+        nfree_state_slots--;
         return slot;
     }
     if (used_state_slots >= MAX_INPUT_STATES) {
@@ -763,9 +833,10 @@ static int32_t* alloc_state_slot() {
 }
 
 static void free_state_slot(int32_t* slot) {
-    *slot = 0;
+    *slot = first_free_state_slot;
     *(slot + PREV_STATE_OFFSET) = 0;
-    free_state_slots.push_back(slot);
+    first_free_state_slot = slot - input_state;
+    nfree_state_slots++;
 }
 
 // What device inputs are at rest, unless the device says otherwise (see input_neutral()).
@@ -784,7 +855,7 @@ static inline bool is_ours(uint32_t usage, uint8_t tlc, uint32_t page) {
     return ((usage & 0xFFFF0000) == page) && (canonical_tlc(usage, tlc) == REMAPPER_TLC);
 }
 
-// What accumulated is keyed by.
+// What our_input_order is sorted by.
 static inline uint64_t our_usage_key(uint8_t tlc, uint32_t usage) {
     return ((uint64_t) tlc << 32) | usage;
 }
@@ -1107,7 +1178,8 @@ void set_mapping_from_config() {
     std::vector<reverse_mapping_t>().swap(reverse_mapping_layers);
     std::vector<map_source_t>().swap(map_sources);
     used_state_slots = 0;
-    free_state_slots.clear();
+    first_free_state_slot = -1;
+    nfree_state_slots = 0;
     input_lists.clear();
     ninput_refs = 0;
     midi_states.clear();
@@ -1245,7 +1317,7 @@ void set_mapping_from_config() {
     my_mutex_enter(MutexId::MACROS);
     validate_macros();
     // Queued macros' indexes are the old config's.
-    std::queue<uint16_t>().swap(macro_queue);
+    macro_queue.clear();
     macro_stack.clear();
     for (auto const& macro : macros) {
         for (auto const& usages : macro.entries) {
@@ -1831,10 +1903,9 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run) {
                 // want to lose the fractional part.
                 if (monitor_enabled && !dry_run) {
                     uint8_t tlc = stack[ptr].tlc;
-                    uint64_t monitor_key = ((uint64_t) tlc << 32) | (uint32_t) stack[ptr];
-                    if (stack[ptr - 1] != monitor_input_state[monitor_key]) {
+                    if (stack[ptr - 1] != monitor_state_get(tlc, stack[ptr])) {
                         if (monitor_usage(stack[ptr], stack[ptr - 1], 0, tlc)) {
-                            monitor_input_state[monitor_key] = stack[ptr - 1];
+                            monitor_state_set(tlc, stack[ptr], stack[ptr - 1]);
                         }
                     }
                 }
@@ -1963,6 +2034,14 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run) {
     return 0;
 }
 
+// Adds to how much one of our relative inputs moves in this frame (* 1000).
+static inline void accumulate(uint8_t tlc, uint32_t usage, int32_t value) {
+    const packed_input_t* found = find_our_usage(tlc, usage);
+    if ((found != NULL) && (found >= our_inputs) && (found < our_inputs + nour_inputs)) {
+        accumulated[found - our_inputs] += value;
+    }
+}
+
 // Adds to whatever mappings move it by in this frame. Scrolling is in lines, not in
 // the fractions of them that we send when the host enables hi-res scrolling.
 static void add_relative_macro_value(const macro_usage_t& item, const usage_def_t& our_usage) {
@@ -1974,7 +2053,7 @@ static void add_relative_macro_value(const macro_usage_t& item, const usage_def_
     bool is_signed = our_usage.logical_minimum < 0;
     // Multiplied by 1000 it has to fit in 32 bits too.
     int32_t max = (1 << (std::min<uint8_t>(our_usage.size, 21) - is_signed)) - 1;
-    accumulated[our_usage_key(item.tlc, item.usage)] += std::clamp<int32_t>(value, is_signed ? -max : 0, max) * 1000;
+    accumulate(item.tlc, item.usage, std::clamp<int32_t>(value, is_signed ? -max : 0, max) * 1000);
 }
 
 void process_mapping() {
@@ -2067,7 +2146,9 @@ void process_mapping() {
                 continue;
             }
             if (macro.repeating ? (queue_repeating && macro_source_active(map_source)) : macro_source_pressed(map_source)) {
-                macro_queue.push(macro_idx);
+                if (!macro_queue.push(macro_idx)) {
+                    printf("macro queue full\n");
+                }
                 if (macro.repeating) {
                     break;
                 }
@@ -2113,9 +2194,9 @@ void process_mapping() {
                 }
                 if (value != 0) {
                     if (target == V_SCROLL_USAGE || target == H_SCROLL_USAGE) {
-                        accumulated[our_usage_key(rev_map.target_tlc, target)] += handle_scroll(map_source, target, value * RESOLUTION_MULTIPLIER, now);
+                        accumulate(rev_map.target_tlc, target, handle_scroll(map_source, target, value * RESOLUTION_MULTIPLIER, now));
                     } else {
-                        accumulated[our_usage_key(rev_map.target_tlc, target)] += value;
+                        accumulate(rev_map.target_tlc, target, value);
                     }
                 }
             }
@@ -2295,15 +2376,12 @@ void process_mapping() {
         *state = 0;
     }
 
-    for (auto& [key, accumulated_val] : accumulated) {
+    for (uint16_t i = 0; i < nour_inputs; i++) {
+        int32_t& accumulated_val = accumulated[i];
         if (accumulated_val == 0) {
             continue;
         }
-        const packed_input_t* found = find_our_usage(key >> 32, key & 0xFFFFFFFF);
-        if (found == NULL) {
-            continue;
-        }
-        const packed_input_t& our_usage = *found;
+        const packed_input_t& our_usage = our_inputs[i];
         our_report_t* our_report = find_our_report(our_usage.report_id);
         if (our_report == nullptr) {
             continue;
@@ -2543,8 +2621,7 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
         }
     }
 
-    uint64_t monitor_key = ((uint64_t) their_usage.tlc << 32) | source_usage;
-    // monitor_input_state holds the last value we reported. It's only updated
+    // monitor_states holds the last value we reported. It's only updated
     // when the value was actually queued, so changes that didn't fit get
     // retried. Relative values are sent as they came in the report or not at
     // all (adding them up would misrepresent what the device sends).
@@ -2554,19 +2631,20 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
         }
     } else {
         if ((their_usage.size == 1) || their_usage.is_array) {
-            if (value != (1 & (monitor_input_state[monitor_key] >> interface_idx))) {
+            int32_t reported = monitor_state_get(their_usage.tlc, source_usage);
+            if (value != (1 & (reported >> interface_idx))) {
                 if (monitor_usage(source_usage, value, port, their_usage.tlc)) {
                     if (value) {
-                        monitor_input_state[monitor_key] |= 1 << interface_idx;
+                        monitor_state_set(their_usage.tlc, source_usage, reported | (1 << interface_idx));
                     } else {
-                        monitor_input_state[monitor_key] &= ~(1 << interface_idx);
+                        monitor_state_set(their_usage.tlc, source_usage, reported & ~(1 << interface_idx));
                     }
                 }
             }
         } else {
-            if (value != monitor_input_state[monitor_key]) {
+            if (value != monitor_state_get(their_usage.tlc, source_usage)) {
                 if (monitor_usage(source_usage, value, port, their_usage.tlc)) {
-                    monitor_input_state[monitor_key] = value;
+                    monitor_state_set(their_usage.tlc, source_usage, value);
                 }
             }
         }
@@ -2928,7 +3006,7 @@ void update_their_descriptor_derivates() {
     auto add_old_state = [&old_states](uint64_t key, const int32_t* state) {
         old_states.push_back(key_slot(key, state - input_state));
     };
-    old_states.reserve(used_state_slots - free_state_slots.size());
+    old_states.reserve(used_state_slots - nfree_state_slots);
     for (auto const& inputs : report_inputs) {
         for (uint16_t u = inputs.first_used; u < inputs.first_used + inputs.nused; u++) {
             auto const& used = used_inputs[u];
@@ -3514,6 +3592,8 @@ void parse_our_descriptor() {
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_feature_usages;
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_out_usages;
 
+    // What's left of relative movement belonged to the old inputs.
+    std::fill(accumulated, accumulated + OUR_INPUTS_MAX, 0);
     nour_inputs = 0;
     nour_input_order = 0;
     our_usages_rle.clear();
@@ -3622,7 +3702,7 @@ void print_stats() {
 void reset_state() {
     std::fill(registers.begin(), registers.end(), 0);
     expression_valid.clear();
-    accumulated.clear();
+    std::fill(accumulated, accumulated + OUR_INPUTS_MAX, 0);
     layer_state_mask = 1;
     frame_counter = 0;
 }
@@ -3636,7 +3716,9 @@ void set_register(uint16_t number, int32_t value) {
 
 void set_monitor_enabled(bool enabled) {
     if (monitor_enabled != enabled) {
-        monitor_input_state.clear();
+        for (auto& entry : monitor_states) {
+            entry.used = false;
+        }
         monitor_enabled = enabled;
     }
 }
