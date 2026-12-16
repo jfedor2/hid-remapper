@@ -64,7 +64,6 @@ add_custom_target(config_proto_gen DEPENDS ${CONFIG_PROTO_GEN_DIR}/config.pb.c $
 
 function(add_config_proto TARGET VARIANT)
     target_compile_definitions(${TARGET} PRIVATE
-        CONFIG_PB=1
         REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_${VARIANT}
         REMAPPER_BOARD="${PICO_BOARD}"
     )

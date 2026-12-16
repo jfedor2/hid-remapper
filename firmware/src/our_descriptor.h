@@ -5,13 +5,8 @@
 
 // Layout of the legacy config commands and responses.
 #define CONFIG_SIZE 32
-// Size of the config feature report. Builds with the protobuf config use a
-// longer report; legacy commands fit in it too.
-#ifdef CONFIG_PB
+// Size of the config feature report. Legacy commands are shorter (CONFIG_SIZE).
 #define CONFIG_REPORT_SIZE 63
-#else
-#define CONFIG_REPORT_SIZE CONFIG_SIZE
-#endif
 #define RESOLUTION_MULTIPLIER 120
 
 #define REPORT_ID_LEDS 98
@@ -19,15 +14,11 @@
 #define REPORT_ID_CONFIG 100
 #define REPORT_ID_MONITOR 101
 
-// Built-in descriptors, plus (with the protobuf config) one the user defines.
+// Built-in descriptors, plus one the user defines.
 #define NOUR_BUILTIN_DESCRIPTORS 6
-#ifdef CONFIG_PB
 #define CUSTOM_DESCRIPTOR_NUMBER 6
 #define NOUR_DESCRIPTORS 7
 #define CUSTOM_DESCRIPTOR_MAX_SIZE 1024
-#else
-#define NOUR_DESCRIPTORS 6
-#endif
 
 typedef void (*device_connected_t)(uint16_t interface, uint16_t vid, uint16_t pid);
 typedef void (*device_disconnected_t)(uint8_t dev_addr);
@@ -78,13 +69,11 @@ const our_descriptor_def_t* get_our_descriptor(uint8_t number);
 // host enumerated (it takes effect after a reboot), so reports shouldn't be sent.
 bool our_descriptor_matches_config();
 
-#ifdef CONFIG_PB
 // Makes the custom descriptor in the config the one used for the custom
 // device type. Call at boot. Returns false if it isn't valid.
 bool activate_custom_descriptor();
 // Call when the config changes.
 void update_custom_descriptor_stale();
-#endif
 
 extern const uint8_t config_report_descriptor[];
 extern const uint32_t config_report_descriptor_length;

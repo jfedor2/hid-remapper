@@ -1130,11 +1130,6 @@ static struct settings_handler our_settings_handlers = {
     .h_set = remapper_settings_set,
 };
 
-void do_persist_config(uint8_t* buffer) {
-    LOG_INF("");
-    CHK(settings_save_one("remapper/config", buffer, PERSISTED_CONFIG_SIZE));
-}
-
 void reset_to_bootloader() {
 #if defined(CONFIG_BUILD_OUTPUT_UF2) && defined(CONFIG_RETAINED_MEM_NRF_GPREGRET)
     const struct device* gpregret_dev = DEVICE_DT_GET(DT_NODELABEL(gpregret1));
@@ -1308,14 +1303,6 @@ int main() {
         if (their_descriptor_updated) {
             update_their_descriptor_derivates();
             their_descriptor_updated = false;
-        }
-
-        if (need_to_persist_config) {
-            int64_t t0 = k_uptime_get();
-            persist_config_return_code = persist_config_pb();
-            LOG_INF("persist_config took %lld ms\n", k_uptime_get() - t0);
-            need_to_persist_config = false;
-            get_report_response_pending = true;
         }
 
         // without this sleep, some devices won't pair; some thread priority issue?

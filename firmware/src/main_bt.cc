@@ -106,16 +106,6 @@ uint64_t get_unique_id() {
     return ret;
 }
 
-void do_persist_config(uint8_t* buffer) {
-    // We run from flash (not copy_to_ram), so interrupts have to be off while
-    // we touch flash. This briefly stalls Bluetooth too, but config writes are
-    // rare. Same approach as the other flash-resident variants (serial, dual_a).
-    uint32_t ints = save_and_disable_interrupts();
-    flash_range_erase(CONFIG_OFFSET_IN_FLASH, PERSISTED_CONFIG_SIZE);
-    flash_range_program(CONFIG_OFFSET_IN_FLASH, buffer, PERSISTED_CONFIG_SIZE);
-    restore_interrupts(ints);
-}
-
 void reset_to_bootloader() {
     reset_usb_boot(0, 0);
 }
@@ -1093,10 +1083,6 @@ int main() {
         }
         if (our_descriptor->main_loop_task != nullptr) {
             our_descriptor->main_loop_task();
-        }
-        if (need_to_persist_config) {
-            persist_config_return_code = persist_config_pb();
-            need_to_persist_config = false;
         }
 
         if (connecting &&

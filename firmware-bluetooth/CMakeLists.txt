@@ -34,7 +34,6 @@ add_custom_target(config_proto_gen DEPENDS ${CONFIG_PROTO_GEN_DIR}/config.pb.c $
 add_dependencies(app config_proto_gen)
 
 target_compile_definitions(app PRIVATE
-    CONFIG_PB=1
     REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_BLUETOOTH
     REMAPPER_BOARD="${BOARD}"
 )

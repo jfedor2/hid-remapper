@@ -646,7 +646,6 @@ void stadia_sanitize_report(uint8_t report_id, uint8_t* buffer, uint16_t len) {
     }
 }
 
-#ifdef CONFIG_PB
 // Allocated only when the custom descriptor is in use. It's a copy because
 // the one in the config can change while the device runs.
 static uint8_t* custom_report_descriptor = nullptr;
@@ -690,14 +689,11 @@ void update_custom_descriptor_stale() {
         (custom_vendor_id != custom_descriptor_def.vid) ||
         (custom_product_id != custom_descriptor_def.pid);
 }
-#endif
 
 const our_descriptor_def_t* get_our_descriptor(uint8_t number) {
-#ifdef CONFIG_PB
     if (number == CUSTOM_DESCRIPTOR_NUMBER) {
         return &custom_descriptor_def;
     }
-#endif
     return &our_descriptors[(number < NOUR_BUILTIN_DESCRIPTORS) ? number : 0];
 }
 
@@ -705,11 +701,9 @@ bool our_descriptor_matches_config() {
     if (our_descriptor != get_our_descriptor(our_descriptor_number)) {
         return false;
     }
-#ifdef CONFIG_PB
     if ((our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) && custom_descriptor_stale) {
         return false;
     }
-#endif
     return true;
 }
 
