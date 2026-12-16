@@ -246,6 +246,27 @@ struct reverse_mapping_t {
     }
 };
 
+// A target that only unmapped passthrough feeds (most of them, with passthrough on): what
+// its reverse_mapping_t and its one map_source_t would have that matters, in less room.
+struct passthrough_t {
+    uint32_t target;
+    const input_list_t* input;
+    out_usage_def_t own_usage;
+    uint16_t first_device_usage;  // in device_out_usages
+    uint16_t ndevice_usages;
+    uint8_t target_tlc;
+    uint8_t layer_mask;
+    uint8_t default_value;
+    uint8_t flags;  // PASSTHROUGH_*
+};
+
+#define PASSTHROUGH_TARGET_RELATIVE (1 << 0)
+#define PASSTHROUGH_HAS_OWN_USAGE (1 << 1)
+#define PASSTHROUGH_TO_DEVICES (1 << 2)
+#define PASSTHROUGH_SOURCE_RELATIVE (1 << 3)
+#define PASSTHROUGH_SOURCE_BINARY (1 << 4)
+#define PASSTHROUGH_FROM_HOST (1 << 5)  // our output to devices' outputs
+
 // Tap and hold states are input states of their own, computed from the
 // input at the start of each frame (tap is 1 for one frame when the input
 // is released within the threshold, hold is 1 while it's held past it).

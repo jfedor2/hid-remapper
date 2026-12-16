@@ -57,6 +57,7 @@ const uint8_t resolution_multiplier_masks[] = {
 };
 
 std::vector<reverse_mapping_t> reverse_mapping;
+std::vector<passthrough_t> passthroughs;  // in the same order as reverse_mapping, by target
 std::vector<reverse_mapping_t> reverse_mapping_macros;
 std::vector<reverse_mapping_t> reverse_mapping_layers;
 // All the targets' sources and outputs, so they're not a lot of small allocations.
@@ -1193,6 +1194,7 @@ void set_mapping_from_config() {
 
     // Free the old buffers (clear() would keep them) so they don't add to the peak.
     std::vector<reverse_mapping_t>().swap(reverse_mapping);
+    std::vector<passthrough_t>().swap(passthroughs);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_macros);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_layers);
     std::vector<map_source_t>().swap(map_sources);
@@ -1462,17 +1464,34 @@ void set_mapping_from_config() {
         return a.target < b.target;
     });
 
+    // A target that only passthrough feeds gets a passthrough_t, unless it needs
+    // something that only a reverse mapping has.
+    auto only_passthrough = [&sources_list](size_t i) {
+        uint32_t target = sources_list[i].target & 0xFFFFFFFF;
+        uint8_t target_tlc = sources_list[i].target >> 48;
+        return (sources_list[i].mapping >= DEVICE_PASSTHROUGH) &&
+               ((i + 1 == sources_list.size()) || (sources_list[i + 1].target != sources_list[i].target)) &&
+               ((i == 0) || (sources_list[i - 1].target != sources_list[i].target)) &&
+               (target != V_SCROLL_USAGE) && (target != H_SCROLL_USAGE) &&
+               !is_ours(target, target_tlc, REGISTER_USAGE_PAGE) && !is_ours(target, target_tlc, ACTION_USAGE_PAGE) &&
+               !is_ours(target, target_tlc, GPIO_USAGE_PAGE) && !is_ours(target, target_tlc, DIGIPOT_USAGE_PAGE) &&
+               !is_ours(target, target_tlc, MACRO_USAGE_PAGE) && !is_ours(target, target_tlc, LAYERS_USAGE_PAGE);
+    };
+
     // Reserve exactly, so the vectors don't grow by doubling.
     size_t n_macros = 0;
     size_t n_layers = 0;
     size_t n_others = 0;
+    size_t n_passthroughs = 0;
     for (size_t i = 0; i < sources_list.size(); i++) {
         if ((i > 0) && (sources_list[i].target == sources_list[i - 1].target)) {
             continue;
         }
         uint32_t target = sources_list[i].target & 0xFFFFFFFF;
         uint8_t target_tlc = sources_list[i].target >> 48;
-        if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
+        if (only_passthrough(i)) {
+            n_passthroughs++;
+        } else if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
             n_macros++;
         } else if (is_ours(target, target_tlc, LAYERS_USAGE_PAGE)) {
             n_layers++;
@@ -1483,7 +1502,8 @@ void set_mapping_from_config() {
     reverse_mapping_macros.reserve(n_macros);
     reverse_mapping_layers.reserve(n_layers);
     reverse_mapping.reserve(n_others);
-    map_sources.reserve(sources_list.size());  // exactly, first_source points into it
+    passthroughs.reserve(n_passthroughs);
+    map_sources.reserve(sources_list.size() - n_passthroughs);  // exactly, first_source points into it
 
     for (auto group_start = sources_list.begin(); group_start != sources_list.end();) {
         uint64_t port_target = group_start->target;
@@ -1499,9 +1519,11 @@ void set_mapping_from_config() {
             .target_port = target_port,
             .target_tlc = target_tlc,
         };
+        bool compact = only_passthrough(group_start - sources_list.begin());
+        pending_source_t first_source = *group_start;
         rev_map.first_source = map_sources.data() + map_sources.size();
-        rev_map.nsources = group_end - group_start;
-        for (auto it = group_start; it != group_end; it++) {
+        rev_map.nsources = compact ? 0 : group_end - group_start;
+        for (auto it = group_start; !compact && (it != group_end); it++) {
             map_source_t source = {
                 .usage = target,
                 .sticky = it->sticky,
@@ -1595,7 +1617,21 @@ void set_mapping_from_config() {
                 }
             }
         }
-        if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
+        if (compact) {
+            passthroughs.push_back((passthrough_t){
+                .target = target,
+                .input = first_source.input,
+                .own_usage = rev_map.own_usage,
+                .first_device_usage = 0,
+                .ndevice_usages = 0,
+                .target_tlc = target_tlc,
+                .layer_mask = first_source.layer_mask,
+                .default_value = rev_map.default_value,
+                .flags = (uint8_t) ((rev_map.is_relative ? PASSTHROUGH_TARGET_RELATIVE : 0) |
+                                    (rev_map.has_own_usage ? PASSTHROUGH_HAS_OWN_USAGE : 0) |
+                                    ((first_source.mapping == DEVICE_PASSTHROUGH) ? PASSTHROUGH_FROM_HOST : 0)),
+            });
+        } else if (is_ours(target, target_tlc, MACRO_USAGE_PAGE)) {
             reverse_mapping_macros.push_back(std::move(rev_map));
         } else if (is_ours(target, target_tlc, LAYERS_USAGE_PAGE)) {
             reverse_mapping_layers.push_back(std::move(rev_map));
@@ -2184,7 +2220,8 @@ void process_mapping() {
     digipot_state[5] = 0;
     dpad_state = 0;
 
-    for (auto& rev_map : reverse_mapping) {
+    // A target: what feeds it, added up, and where it goes.
+    auto process_target = [&](reverse_mapping_t& rev_map) {
         uint32_t target = rev_map.target;
         bool register_target = is_ours(target, rev_map.target_tlc, REGISTER_USAGE_PAGE);
         if (rev_map.is_relative) {
@@ -2274,7 +2311,7 @@ void process_mapping() {
                         reset_armed = !active;
                         break;
                 }
-                continue;
+                return;
             }
             // we don't currently have any absolute usages that can be negative
             if ((value < 0) && !register_target) {
@@ -2305,6 +2342,37 @@ void process_mapping() {
                 }
             }
         }
+    };
+    auto rev_map_key = [](const reverse_mapping_t& rev_map) { return target_key(rev_map.target_tlc, rev_map.target_port, rev_map.target); };
+    auto passthrough_key = [](const passthrough_t& passthrough) { return target_key(passthrough.target_tlc, 0, passthrough.target); };
+    // In target order, as if the passthroughs were reverse mappings too.
+    for (size_t r = 0, p = 0; (r < reverse_mapping.size()) || (p < passthroughs.size());) {
+        if ((p == passthroughs.size()) || ((r < reverse_mapping.size()) && (rev_map_key(reverse_mapping[r]) < passthrough_key(passthroughs[p])))) {
+            process_target(reverse_mapping[r++]);
+            continue;
+        }
+        const passthrough_t& passthrough = passthroughs[p++];
+        map_source_t source = {
+            .usage = passthrough.target,
+            .is_relative = (passthrough.flags & PASSTHROUGH_SOURCE_RELATIVE) != 0,
+            .is_binary = (passthrough.flags & PASSTHROUGH_SOURCE_BINARY) != 0,
+            .layer_mask = passthrough.layer_mask,
+            .input = passthrough.input,
+        };
+        reverse_mapping_t rev_map = {
+            .target = passthrough.target,
+            .default_value = passthrough.default_value,
+            .is_relative = (passthrough.flags & PASSTHROUGH_TARGET_RELATIVE) != 0,
+            .target_tlc = passthrough.target_tlc,
+            .has_own_usage = (passthrough.flags & PASSTHROUGH_HAS_OWN_USAGE) != 0,
+            .to_devices = (passthrough.flags & PASSTHROUGH_TO_DEVICES) != 0,
+            .nsources = 1,
+            .ndevice_usages = passthrough.ndevice_usages,
+            .own_usage = passthrough.own_usage,
+            .first_source = &source,
+            .first_device_usage = device_out_usages.data() + passthrough.first_device_usage,
+        };
+        process_target(rev_map);
     }
 
     // execute queued macros
@@ -3556,9 +3624,18 @@ void update_their_descriptor_derivates() {
         }
         return found;
     };
+    auto passthrough_rev_map = [](const passthrough_t& passthrough) {
+        return (reverse_mapping_t){
+            .target = passthrough.target,
+            .target_tlc = passthrough.target_tlc,
+        };
+    };
     size_t ndevice_out_usages = 0;
     for (auto const& rev_map : reverse_mapping) {
         for_device_outputs(rev_map, [&ndevice_out_usages](const out_usage_def_t&) { ndevice_out_usages++; });
+    }
+    for (auto const& passthrough : passthroughs) {
+        for_device_outputs(passthrough_rev_map(passthrough), [&ndevice_out_usages](const out_usage_def_t&) { ndevice_out_usages++; });
     }
     new_device_out_usages.reserve(ndevice_out_usages);
 
@@ -3570,6 +3647,22 @@ void update_their_descriptor_derivates() {
         rev_map.first_device_usage = new_device_out_usages.data() + new_device_out_usages.size();
         rev_map.to_devices = for_device_outputs(rev_map, [&new_device_out_usages](const out_usage_def_t& out_usage) { new_device_out_usages.push_back(out_usage); });
         rev_map.ndevice_usages = new_device_out_usages.data() + new_device_out_usages.size() - rev_map.first_device_usage;
+    }
+    for (auto& passthrough : passthroughs) {
+        // like set_source_kinds() for the one source
+        map_source_t source = {
+            .usage = (passthrough.flags & PASSTHROUGH_FROM_HOST) ? passthrough.target : passthrough_source(passthrough.target),
+            .input = passthrough.input,
+        };
+        reverse_mapping_t rev_map = { .nsources = 1, .first_source = &source };
+        set_source_kinds(rev_map);
+        passthrough.flags &= ~(PASSTHROUGH_SOURCE_RELATIVE | PASSTHROUGH_SOURCE_BINARY | PASSTHROUGH_TO_DEVICES);
+        passthrough.flags |= (source.is_relative ? PASSTHROUGH_SOURCE_RELATIVE : 0) | (source.is_binary ? PASSTHROUGH_SOURCE_BINARY : 0);
+        passthrough.first_device_usage = new_device_out_usages.size();
+        if (for_device_outputs(passthrough_rev_map(passthrough), [&new_device_out_usages](const out_usage_def_t& out_usage) { new_device_out_usages.push_back(out_usage); })) {
+            passthrough.flags |= PASSTHROUGH_TO_DEVICES;
+        }
+        passthrough.ndevice_usages = new_device_out_usages.size() - passthrough.first_device_usage;
     }
 
     // Now what we keep is all that's left in the scratch area. It goes to the top of it,
