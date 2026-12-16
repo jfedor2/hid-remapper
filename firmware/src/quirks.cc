@@ -1028,20 +1028,73 @@ const uint32_t xbox_bluetooth_mapping[][2] = {
     { 0x00010034, 0x000200c4 },
 };
 
-void gamepad_normalize(std::unordered_map<uint32_t, usage_def_t>& current_map, const uint32_t mapping[][2], uint16_t nentries) {
-    auto new_map = current_map;
-
-    for (uint16_t i = 0; i < nentries; i++) {
-        new_map.erase(mapping[i][1]);
+static void set_usage(parsed_inputs_t& inputs, uint8_t report_id, uint32_t usage, const usage_def_t& usage_def) {
+    packed_input_t* input = inputs.get(report_id, usage);
+    if (input != NULL) {
+        *input = pack_input(usage, report_id, usage_def);
     }
-    for (uint16_t i = 0; i < nentries; i++) {
-        new_map[mapping[i][0]] = current_map[mapping[i][1]];
-    }
-
-    current_map = new_map;
 }
 
-void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, const uint8_t* report_descriptor, int len, uint8_t itf_num) {
+static void set_tlc(parsed_inputs_t& inputs, uint8_t report_id, uint32_t usage, uint8_t tlc) {
+    packed_input_t* input = inputs.get(report_id, usage);
+    if (input != NULL) {
+        input->tlc = tlc;
+    }
+}
+
+static void set_absolute(parsed_inputs_t& inputs, uint8_t report_id, uint32_t usage) {
+    packed_input_t* input = inputs.get(report_id, usage);
+    if (input != NULL) {
+        input->flags &= ~DEVICE_INPUT_RELATIVE;
+    }
+}
+
+// Each { normalized, original } usage in the report: the normalized one becomes what the
+// original was (nothing there if it wasn't, but it's still added), and the original
+// is gone. Each usage is in a mapping at most once on each side.
+static void gamepad_normalize(parsed_inputs_t& inputs, uint8_t report_id, const uint32_t mapping[][2], uint16_t nentries) {
+    auto original_index = [&](uint32_t usage) -> int {
+        for (uint16_t i = 0; i < nentries; i++) {
+            if (mapping[i][1] == usage) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    auto is_normalized = [&](uint32_t usage) {
+        for (uint16_t i = 0; i < nentries; i++) {
+            if (mapping[i][0] == usage) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // what's there under a normalized usage is replaced
+    for (uint16_t i = 0; i < inputs.n;) {
+        packed_input_t& input = inputs.items[i];
+        if ((input.report_id == report_id) && is_normalized(input.usage) && (original_index(input.usage) < 0)) {
+            inputs.erase(&input);
+        } else {
+            i++;
+        }
+    }
+    uint32_t found = 0;
+    static_assert(sizeof(found) * 8 >= sizeof(stadia_mapping) / sizeof(stadia_mapping[0]));
+    for (auto& input : inputs) {
+        int i = (input.report_id == report_id) ? original_index(input.usage) : -1;
+        if (i >= 0) {
+            input = pack_input(mapping[i][0], report_id, unpack_input(input));
+            found |= 1u << i;
+        }
+    }
+    for (uint16_t i = 0; i < nentries; i++) {
+        if (!(found & (1u << i))) {
+            set_usage(inputs, report_id, mapping[i][0], usage_def_t{});
+        }
+    }
+}
+
+void apply_quirks(uint16_t vendor_id, uint16_t product_id, parsed_inputs_t& inputs, const uint8_t* report_descriptor, int len, uint8_t itf_num) {
     // Button Fn1 is described as a constant (padding) in the descriptor.
     // We add it as button 6.
     if (vendor_id == VENDOR_ID_ELECOM &&
@@ -1050,14 +1103,14 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             product_id == PRODUCT_ID_ELECOM_M_XT4DRBK) &&
         len == sizeof(elecom_huge_descriptor) &&
         !memcmp(report_descriptor, elecom_huge_descriptor, len)) {
-        usage_map[1][0x00090006] = (usage_def_t){
+        set_usage(inputs, 1, 0x00090006, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 5,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090006].tlc = intern_tlc(0x00010002);  // Mouse
+        });
+        set_tlc(inputs, 1, 0x00090006, intern_tlc(0x00010002));  // Mouse
     }
 
     // Buttons Fn1, Fn2, Fn3 are described as constants (padding) in the descriptor.
@@ -1076,30 +1129,30 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             (product_id == PRODUCT_ID_ELECOM_M_HT1MRBK_01AB &&
                 len == sizeof(elecom_huge_plus_01ab_descriptor) &&
                 !memcmp(report_descriptor, elecom_huge_plus_01ab_descriptor, len)))) {
-        usage_map[1][0x00090006] = (usage_def_t){
+        set_usage(inputs, 1, 0x00090006, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 5,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090007] = (usage_def_t){
+        });
+        set_usage(inputs, 1, 0x00090007, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 6,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090008] = (usage_def_t){
+        });
+        set_usage(inputs, 1, 0x00090008, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 7,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090006].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[1][0x00090007].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[1][0x00090008].tlc = intern_tlc(0x00010002);  // Mouse
+        });
+        set_tlc(inputs, 1, 0x00090006, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 1, 0x00090007, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 1, 0x00090008, intern_tlc(0x00010002));  // Mouse
     }
 
     // Buttons Fn1, Fn2, Fn3 don't work because Usage Maximum=5 when it should be 8
@@ -1107,30 +1160,30 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
         product_id == PRODUCT_ID_ELECOM_M_HT1DRBK_011C &&
         len == sizeof(elecom_huge_descriptor2) &&
         !memcmp(report_descriptor, elecom_huge_descriptor2, len)) {
-        usage_map[1][0x00090006] = (usage_def_t){
+        set_usage(inputs, 1, 0x00090006, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 5,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090007] = (usage_def_t){
+        });
+        set_usage(inputs, 1, 0x00090007, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 6,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090008] = (usage_def_t){
+        });
+        set_usage(inputs, 1, 0x00090008, (usage_def_t){
             .report_id = 1,
             .size = 1,
             .bitpos = 7,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[1][0x00090006].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[1][0x00090007].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[1][0x00090008].tlc = intern_tlc(0x00010002);  // Mouse
+        });
+        set_tlc(inputs, 1, 0x00090006, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 1, 0x00090007, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 1, 0x00090008, intern_tlc(0x00010002));  // Mouse
     }
 
     // Top left and top right buttons use vendor-specific usages.
@@ -1139,22 +1192,22 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
         product_id == PRODUCT_ID_KENSINGTON_SLIMBLADE &&
         len == sizeof(kensington_slimblade_descriptor) &&
         !memcmp(report_descriptor, kensington_slimblade_descriptor, len)) {
-        usage_map[0][0x00090003] = (usage_def_t){
+        set_usage(inputs, 0, 0x00090003, (usage_def_t){
             .report_id = 0,
             .size = 1,
             .bitpos = 32,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[0][0x00090004] = (usage_def_t){
+        });
+        set_usage(inputs, 0, 0x00090004, (usage_def_t){
             .report_id = 0,
             .size = 1,
             .bitpos = 33,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[0][0x00090003].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[0][0x00090004].tlc = intern_tlc(0x00010002);  // Mouse
+        });
+        set_tlc(inputs, 0, 0x00090003, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 0, 0x00090004, intern_tlc(0x00010002));  // Mouse
     }
 
     // Buttons 2-4 don't work because Usage Maximum=1 when it should be 4
@@ -1162,30 +1215,30 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
         product_id == PRODUCT_ID_CH_PRODUCTS_DT225 &&
         len == sizeof(ch_products_dt225_descriptor) &&
         !memcmp(report_descriptor, ch_products_dt225_descriptor, len)) {
-        usage_map[0][0x00090002] = (usage_def_t){
+        set_usage(inputs, 0, 0x00090002, (usage_def_t){
             .report_id = 0,
             .size = 1,
             .bitpos = 1,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[0][0x00090003] = (usage_def_t){
+        });
+        set_usage(inputs, 0, 0x00090003, (usage_def_t){
             .report_id = 0,
             .size = 1,
             .bitpos = 2,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[0][0x00090004] = (usage_def_t){
+        });
+        set_usage(inputs, 0, 0x00090004, (usage_def_t){
             .report_id = 0,
             .size = 1,
             .bitpos = 3,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[0][0x00090002].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[0][0x00090003].tlc = intern_tlc(0x00010002);  // Mouse
-        usage_map[0][0x00090004].tlc = intern_tlc(0x00010002);  // Mouse
+        });
+        set_tlc(inputs, 0, 0x00090002, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 0, 0x00090003, intern_tlc(0x00010002));  // Mouse
+        set_tlc(inputs, 0, 0x00090004, intern_tlc(0x00010002));  // Mouse
     }
 
     // SpaceMouse says its usages are relative, but they're not.
@@ -1200,764 +1253,764 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             product_id == PRODUCT_ID_3DCONNEXION_SPACEPILOT &&
             len == sizeof(spacepilot_descriptor) &&
             !memcmp(report_descriptor, spacepilot_descriptor, len))) {
-        usage_map[1][0x00010030].is_relative = false;
-        usage_map[1][0x00010031].is_relative = false;
-        usage_map[1][0x00010032].is_relative = false;
-        usage_map[2][0x00010033].is_relative = false;
-        usage_map[2][0x00010034].is_relative = false;
-        usage_map[2][0x00010035].is_relative = false;
+        set_absolute(inputs, 1, 0x00010030);
+        set_absolute(inputs, 1, 0x00010031);
+        set_absolute(inputs, 1, 0x00010032);
+        set_absolute(inputs, 2, 0x00010033);
+        set_absolute(inputs, 2, 0x00010034);
+        set_absolute(inputs, 2, 0x00010035);
     }
 
     if ((vendor_id == VENDOR_ID_VALVE) &&
         ((product_id == PRODUCT_ID_VALVE_STEAM_CONTROLLER) ||
             (product_id == PRODUCT_ID_VALVE_STEAM_CONTROLLER_PUCK) ||
             (product_id == PRODUCT_ID_VALVE_STEAM_CONTROLLER_BLUETOOTH))) {
-        usage_map.clear();
-        usage_map[66][0x00090002] = (usage_def_t){
+        inputs.clear();
+        set_usage(inputs, 66, 0x00090002, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 8,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090003] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090003, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 9,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090001] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090001, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 10,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090004] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090004, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 11,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090005] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090005, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 27,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090006] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090006, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 17,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090007] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090007, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 35,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090008] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090008, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 31,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090009] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090009, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 22,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009000a] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009000a, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 14,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009000d] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009000d, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 24,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009000e] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009000e, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 12,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009000b] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009000b, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 23,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009000c] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009000c, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 13,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009000f] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009000f, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 25,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090010] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090010, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 15,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090011] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090011, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 26,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090012] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090012, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 16,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090013] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090013, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 32,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090014] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090014, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 28,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090015] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090015, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 37,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090016] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090016, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 36,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090017] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090017, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 33,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090018] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090018, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 29,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00090019] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00090019, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 34,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x0009001a] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0009001a, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 30,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0xfff90001] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfff90001, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 20,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0xfff90002] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfff90002, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 19,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0xfff90003] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfff90003, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 21,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0xfff90004] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfff90004, (usage_def_t){
             .report_id = 66,
             .size = 1,
             .bitpos = 18,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[66][0x00010030] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010030, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 72,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00010031] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010031, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 88,
             .is_relative = false,
             .logical_minimum = 32767,  // sic
             .logical_maximum = -32767,
-        };
-        usage_map[66][0x00010032] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010032, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 104,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00010035] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010035, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 120,
             .is_relative = false,
             .logical_minimum = 32767,  // sic
             .logical_maximum = -32767,
-        };
-        usage_map[66][0x00010033] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010033, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 40,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00010034] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010034, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 56,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0xfffb0001] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfffb0001, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 136,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0xfffb0002] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfffb0002, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 152,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0xfffb0003] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfffb0003, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 168,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0xfffb0004] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfffb0004, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 184,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0xfffb0005] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfffb0005, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 200,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0xfffb0006] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0xfffb0006, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 216,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00200453] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00200453, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 264,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00200454] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00200454, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 280,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00200455] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00200455, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 296,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00200457] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00200457, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 312,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00200458] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00200458, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 328,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00200459] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00200459, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 344,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x0001004c] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0001004c, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 360,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x00010049] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x00010049, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 376,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x0001004a] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0001004a, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 392,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[66][0x0001004b] = (usage_def_t){
+        });
+        set_usage(inputs, 66, 0x0001004b, (usage_def_t){
             .report_id = 66,
             .size = 16,
             .bitpos = 408,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00090002] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090002, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 8,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090003] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090003, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 9,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090001] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090001, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 10,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090004] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090004, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 11,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090005] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090005, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 27,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090006] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090006, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 17,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090007] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090007, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 35,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090008] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090008, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 31,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090009] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090009, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 22,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009000a] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009000a, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 14,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009000d] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009000d, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 24,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009000e] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009000e, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 12,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009000b] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009000b, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 23,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009000c] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009000c, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 13,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009000f] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009000f, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 25,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090010] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090010, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 15,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090011] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090011, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 26,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090012] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090012, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 16,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090013] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090013, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 32,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090014] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090014, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 28,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090015] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090015, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 37,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090016] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090016, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 36,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090017] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090017, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 33,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090018] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090018, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 29,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00090019] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00090019, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 34,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x0009001a] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x0009001a, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 30,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0xfff90001] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfff90001, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 20,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0xfff90002] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfff90002, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 19,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0xfff90003] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfff90003, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 21,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0xfff90004] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfff90004, (usage_def_t){
             .report_id = 69,
             .size = 1,
             .bitpos = 18,
             .is_relative = false,
             .logical_minimum = 0,
-        };
-        usage_map[69][0x00010030] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00010030, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 72,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00010031] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00010031, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 88,
             .is_relative = false,
             .logical_minimum = 32767,  // sic
             .logical_maximum = -32767,
-        };
-        usage_map[69][0x00010032] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00010032, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 104,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00010035] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00010035, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 120,
             .is_relative = false,
             .logical_minimum = 32767,  // sic
             .logical_maximum = -32767,
-        };
-        usage_map[69][0x00010033] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00010033, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 40,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00010034] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00010034, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 56,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0xfffb0001] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfffb0001, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 136,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0xfffb0002] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfffb0002, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 152,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0xfffb0003] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfffb0003, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 168,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0xfffb0004] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfffb0004, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 184,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0xfffb0005] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfffb0005, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 200,
             .is_relative = false,
             .logical_minimum = -32767,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0xfffb0006] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0xfffb0006, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 216,
             .is_relative = false,
             .logical_minimum = 0,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00200453] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00200453, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 264,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00200454] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00200454, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 280,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00200455] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00200455, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 296,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00200457] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00200457, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 312,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00200458] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00200458, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 328,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
-        usage_map[69][0x00200459] = (usage_def_t){
+        });
+        set_usage(inputs, 69, 0x00200459, (usage_def_t){
             .report_id = 69,
             .size = 16,
             .bitpos = 344,
             .is_relative = false,
             .logical_minimum = -32768,
             .logical_maximum = 32767,
-        };
+        });
         // Reports 66 and 69 are the controller's gamepad state (vendor-defined in the
         // descriptor, hence the quirk), so everything in them belongs to a gamepad.
-        for (auto report_id : { 66, 69 }) {
-            for (auto& [usage, usage_def] : usage_map[report_id]) {
-                usage_def.tlc = intern_tlc(0x00010005);  // Game Pad
+        for (auto& input : inputs) {
+            if ((input.report_id == 66) || (input.report_id == 69)) {
+                input.tlc = intern_tlc(0x00010005);  // Game Pad
             }
         }
     }
@@ -1970,20 +2023,19 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
             ((quirk->vendor_id == 0) && (quirk->product_id == 0))) {
             uint8_t quirk_size = quirk->size_flags & QUIRK_SIZE_MASK;
             if (quirk_size != 0) {
-                usage_map[quirk->report_id][quirk->usage] = (usage_def_t){
+                set_usage(inputs, quirk->report_id, quirk->usage, (usage_def_t){
                     .report_id = quirk->report_id,
                     .size = quirk_size,
                     .bitpos = quirk->bitpos,
                     .is_relative = (quirk->size_flags & QUIRK_FLAG_RELATIVE_MASK) != 0,
                     .tlc = quirk->tlc,
                     .logical_minimum = ((quirk->size_flags & QUIRK_FLAG_SIGNED_MASK) != 0) ? -1 : 0,
-                };
+                });
             } else {
                 // Without a collection it's removed whichever one it's in.
-                auto& report_usages = usage_map[quirk->report_id];
-                auto search = report_usages.find(quirk->usage);
-                if ((search != report_usages.end()) && ((quirk->tlc == 0) || (quirk->tlc == search->second.tlc))) {
-                    report_usages.erase(search);
+                packed_input_t* found = inputs.find(quirk->report_id, quirk->usage);
+                if ((found != NULL) && ((quirk->tlc == 0) || (quirk->tlc == found->tlc))) {
+                    inputs.erase(found);
                 }
             }
         }
@@ -1993,17 +2045,17 @@ void apply_quirks(uint16_t vendor_id, uint16_t product_id, std::unordered_map<ui
     if (normalize_gamepad_inputs) {
         if (vendor_id == VENDOR_ID_GOOGLE &&
             product_id == PRODUCT_ID_GOOGLE_STADIA_CONTROLLER) {
-            gamepad_normalize(usage_map[3], stadia_mapping, sizeof(stadia_mapping) / sizeof(stadia_mapping[0]));
+            gamepad_normalize(inputs, 3, stadia_mapping, sizeof(stadia_mapping) / sizeof(stadia_mapping[0]));
         }
         if (vendor_id == VENDOR_ID_MICROSOFT &&
             product_id == PRODUCT_ID_MICROSOFT_XBOX_WIRELESS_CONTROLLER) {
-            gamepad_normalize(usage_map[32], xbox_mapping32, sizeof(xbox_mapping32) / sizeof(xbox_mapping32[0]));
-            gamepad_normalize(usage_map[7], xbox_mapping7, sizeof(xbox_mapping7) / sizeof(xbox_mapping7[0]));
+            gamepad_normalize(inputs, 32, xbox_mapping32, sizeof(xbox_mapping32) / sizeof(xbox_mapping32[0]));
+            gamepad_normalize(inputs, 7, xbox_mapping7, sizeof(xbox_mapping7) / sizeof(xbox_mapping7[0]));
         }
         if ((vendor_id == VENDOR_ID_MICROSOFT) &&
             ((product_id == PRODUCT_ID_MICROSOFT_XBOX_WIRELESS_CONTROLLER_BLUETOOTH) ||
                 (product_id == PRODUCT_ID_MICROSOFT_XBOX_ADAPTIVE_CONTROLLER_BLUETOOTH))) {
-            gamepad_normalize(usage_map[1], xbox_bluetooth_mapping, sizeof(xbox_bluetooth_mapping) / sizeof(xbox_bluetooth_mapping[0]));
+            gamepad_normalize(inputs, 1, xbox_bluetooth_mapping, sizeof(xbox_bluetooth_mapping) / sizeof(xbox_bluetooth_mapping[0]));
         }
     }
 }

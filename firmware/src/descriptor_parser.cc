@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cstring>
-#include <deque>
 #include <vector>
 
 #include "descriptor_parser.h"
@@ -28,40 +27,30 @@ const uint8_t HID_LOGICAL_MAXIMUM = 0x24;
 const uint8_t HID_PUSH = 0xA4;
 const uint8_t HID_POP = 0xB4;
 
-void mark_usage(
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>* usage_map,
-    uint32_t usage,
-    uint8_t report_id,
-    uint16_t bitpos,
-    uint8_t size,
-    bool is_relative,
-    int32_t logical_minimum,
-    int32_t logical_maximum,
-    bool is_array = false,
-    uint32_t index = 0,
-    uint32_t count = 0,
-    uint32_t usage_maximum = 0,
-    uint8_t tlc = 0) {
-    if (bitpos >= (8 * ((report_id == 0) ? 64 : 63))) {
-        // We don't currently handle reports longer than 64 bytes so let's save some memory.
-        // It's probably a broken descriptor anyway.
+static void pack_entry(packed_input_t& item, uint32_t usage, uint8_t report_id, const usage_def_t& usage_def) {
+    item = pack_input(usage, report_id, usage_def);
+}
+
+static void pack_entry(device_output_t& item, uint32_t usage, uint8_t report_id, const usage_def_t& usage_def) {
+    item = (device_output_t){
+        .usage = usage,
+        .bitpos = usage_def.bitpos,
+        .size = usage_def.size,
+        .report_id = report_id,
+        .tlc = usage_def.tlc,
+    };
+}
+
+// If a usage is in a report more than once, the first one wins.
+template <typename T>
+static void add_usage(usage_list_t<T>* list, uint32_t usage, uint8_t report_id, const usage_def_t& usage_def) {
+    if ((list == NULL) || (list->find(report_id, usage) != NULL)) {
         return;
     }
-
-    (*usage_map)[report_id].try_emplace(usage,
-        (usage_def_t){
-            .report_id = report_id,
-            .size = size,
-            .bitpos = bitpos,
-            .is_relative = is_relative,
-            .is_array = is_array,
-            .tlc = tlc,
-            .logical_minimum = logical_minimum,
-            .logical_maximum = logical_maximum,
-            .index = index,
-            .count = count,
-            .usage_maximum = usage_maximum,
-        });
+    T* item = list->add(report_id, usage);
+    if (item != NULL) {
+        pack_entry(*item, usage, report_id, usage_def);
+    }
 }
 
 interface_info_t interfaces[MAX_INTERFACES];
@@ -131,33 +120,29 @@ static void device_outputs_erase(interface_info_t& info) {
     out_report_bytes_in_use = offset;
 }
 
-// Returns how many outputs didn't fit.
-static uint32_t device_outputs_set(interface_info_t& info, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, const std::unordered_map<uint8_t, uint16_t>& report_sizes) {
+static parsed_outputs_t device_outputs_start(interface_info_t& info) {
     device_outputs_erase(info);
+    return { .items = device_output_pool + device_outputs_in_use, .n = 0, .room = (uint16_t) (DEVICE_OUTPUTS_MAX - device_outputs_in_use), .dropped = 0 };
+}
+
+// The outputs, and the output reports parse_descriptor() found. Returns how many reports
+// didn't fit.
+static uint32_t device_outputs_commit(interface_info_t& info, parsed_outputs_t& outputs) {
     uint32_t dropped = 0;
     info.first_output = device_outputs_in_use;
-    for (auto const& [report_id, usages] : usage_map) {
-        for (auto const& [usage, usage_def] : usages) {
-            if (device_outputs_in_use >= DEVICE_OUTPUTS_MAX) {
-                dropped++;
-                continue;
-            }
-            device_output_pool[device_outputs_in_use++] = {
-                .usage = usage,
-                .bitpos = usage_def.bitpos,
-                .size = usage_def.size,
-                .report_id = report_id,
-                .tlc = usage_def.tlc,
-            };
-        }
-    }
-    info.noutputs = device_outputs_in_use - info.first_output;
-    std::sort(device_output_pool + info.first_output, device_output_pool + device_outputs_in_use, [](const device_output_t& a, const device_output_t& b) {
+    info.noutputs = outputs.n;
+    device_outputs_in_use += outputs.n;
+    std::sort(outputs.begin(), outputs.end(), [](const device_output_t& a, const device_output_t& b) {
         return (a.usage != b.usage) ? (a.usage < b.usage) : (a.report_id < b.report_id);
     });
     uint8_t first_report = nout_reports;
     uint16_t first_byte = out_report_bytes_in_use;
-    for (auto const& [report_id, size] : report_sizes) {
+    for (uint16_t i = 0; i < nparsed_reports; i++) {
+        if (parsed_reports[i].type != ReportType::OUTPUT) {
+            continue;
+        }
+        uint8_t report_id = parsed_reports[i].report_id;
+        uint16_t size = parsed_reports[i].bits / 8;
         if ((size > 255) || (nout_reports >= OUT_REPORTS_MAX) || (out_report_bytes_in_use + size > OUT_REPORT_BYTES_MAX)) {
             dropped++;
             continue;
@@ -205,42 +190,39 @@ interface_info_t* add_interface(uint16_t interface) {
     return NULL;
 }
 
-static void add_synthetic_dpad_usages(std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& report_id_usage_map) {
-    for (auto& [report_id, usage_map] : report_id_usage_map) {
-        auto search = usage_map.find(DPAD_USAGE);
-        if (search != usage_map.end()) {
-            usage_def_t dpad_usage_def = search->second;
-            dpad_usage_def.tlc = REMAPPER_TLC;
-            dpad_usage_def.is_array = true;
-            dpad_usage_def.count = 1;
-
-            // Most gamepads use 0-7 for dpad, Xbox controllers over Bluetooth use 1-8
-            if (search->second.logical_minimum == 0) {
-                dpad_usage_def.index_mask = 0b11100000;
-                usage_map[DPAD_USAGE_LEFT] = dpad_usage_def;
-                dpad_usage_def.index_mask = 0b00001110;
-                usage_map[DPAD_USAGE_RIGHT] = dpad_usage_def;
-                dpad_usage_def.index_mask = 0b10000011;
-                usage_map[DPAD_USAGE_UP] = dpad_usage_def;
-                dpad_usage_def.index_mask = 0b00111000;
-                usage_map[DPAD_USAGE_DOWN] = dpad_usage_def;
-            } else if (search->second.logical_minimum == 1) {
-                dpad_usage_def.index_mask = 0b111000000;
-                usage_map[DPAD_USAGE_LEFT] = dpad_usage_def;
-                dpad_usage_def.index_mask = 0b000011100;
-                usage_map[DPAD_USAGE_RIGHT] = dpad_usage_def;
-                dpad_usage_def.index_mask = 0b100000110;
-                usage_map[DPAD_USAGE_UP] = dpad_usage_def;
-                dpad_usage_def.index_mask = 0b001110000;
-                usage_map[DPAD_USAGE_DOWN] = dpad_usage_def;
+static void add_synthetic_dpad_usages(parsed_inputs_t& inputs) {
+    static const uint32_t directions[] = { DPAD_USAGE_LEFT, DPAD_USAGE_RIGHT, DPAD_USAGE_UP, DPAD_USAGE_DOWN };
+    // Most gamepads use 0-7 for dpad, Xbox controllers over Bluetooth use 1-8
+    static const uint16_t masks[2][4] = {
+        { 0b11100000, 0b00001110, 0b10000011, 0b00111000 },
+        { 0b111000000, 0b000011100, 0b100000110, 0b001110000 },
+    };
+    uint16_t n = inputs.n;
+    for (uint16_t i = 0; i < n; i++) {
+        if (inputs.items[i].usage != DPAD_USAGE) {
+            continue;
+        }
+        usage_def_t dpad_usage_def = unpack_input(inputs.items[i]);
+        uint8_t report_id = inputs.items[i].report_id;
+        if ((dpad_usage_def.logical_minimum != 0) && (dpad_usage_def.logical_minimum != 1)) {
+            continue;
+        }
+        dpad_usage_def.tlc = REMAPPER_TLC;
+        dpad_usage_def.is_array = true;
+        dpad_usage_def.count = 1;
+        for (int j = 0; j < 4; j++) {
+            dpad_usage_def.index_mask = masks[dpad_usage_def.logical_minimum][j];
+            packed_input_t* direction = inputs.get(report_id, directions[j]);
+            if (direction != NULL) {
+                *direction = pack_input(directions[j], report_id, dpad_usage_def);
             }
         }
-        // Quirks (and the descriptors we make up for Xbox controllers) have D-pad
-        // directions of their own.
-        for (auto& [usage, usage_def] : usage_map) {
-            if ((usage & 0xFFFF0000) == DPAD_USAGE_PAGE) {
-                usage_def.tlc = REMAPPER_TLC;
-            }
+    }
+    // Quirks (and the descriptors we make up for Xbox controllers) have D-pad
+    // directions of their own.
+    for (auto& input : inputs) {
+        if ((input.usage & 0xFFFF0000) == DPAD_USAGE_PAGE) {
+            input.tlc = REMAPPER_TLC;
         }
     }
 }
@@ -321,57 +303,46 @@ void device_inputs_erase(uint16_t interface) {
     *itf = device_interface_list[--ndevice_interfaces];
 }
 
-uint32_t pack_inputs(packed_input_t* inputs, uint16_t room, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, uint16_t* npacked) {
-    uint16_t n = 0;
-    uint32_t dropped = 0;
-    for (auto const& [report_id, usages] : usage_map) {
-        for (auto const& [usage, usage_def] : usages) {
-            if (n >= room) {
-                dropped++;
-                continue;
-            }
-            uint32_t range = 0;
-            if (usage_def.usage_maximum != 0) {
-                range = std::min<uint32_t>(usage_def.usage_maximum - usage + 1, 0xFFFF);
-            }
-            bool masked = usage_def.index_mask != 0;
-            inputs[n++] = (packed_input_t){
-                .usage = usage,
-                .logical_minimum = usage_def.logical_minimum,
-                .logical_maximum = usage_def.logical_maximum,
-                .index = masked ? usage_def.index_mask : usage_def.index,
-                .bitpos = usage_def.bitpos,
-                .count = (uint16_t) std::min<uint32_t>(usage_def.count, 0xFFFF),
-                .range = (uint16_t) range,
-                .size = usage_def.size,
-                .report_id = report_id,
-                .tlc = usage_def.tlc,
-                .flags = (uint8_t) ((usage_def.is_relative ? DEVICE_INPUT_RELATIVE : 0) |
-                                    (usage_def.is_array ? DEVICE_INPUT_ARRAY : 0) |
-                                    (masked ? DEVICE_INPUT_INDEX_MASK : 0)),
-            };
-        }
+packed_input_t pack_input(uint32_t usage, uint8_t report_id, const usage_def_t& usage_def) {
+    uint32_t range = 0;
+    if (usage_def.usage_maximum != 0) {
+        range = std::min<uint32_t>(usage_def.usage_maximum - usage + 1, 0xFFFF);
     }
-    std::sort(inputs, inputs + n, [](const packed_input_t& a, const packed_input_t& b) {
-        return (a.report_id != b.report_id) ? (a.report_id < b.report_id) : (a.usage < b.usage);
-    });
-    *npacked = n;
-    return dropped;
+    bool masked = usage_def.index_mask != 0;
+    return (packed_input_t){
+        .usage = usage,
+        .logical_minimum = usage_def.logical_minimum,
+        .logical_maximum = usage_def.logical_maximum,
+        .index = masked ? usage_def.index_mask : usage_def.index,
+        .bitpos = usage_def.bitpos,
+        .count = (uint16_t) std::min<uint32_t>(usage_def.count, 0xFFFF),
+        .range = (uint16_t) range,
+        .size = usage_def.size,
+        .report_id = report_id,
+        .tlc = usage_def.tlc,
+        .flags = (uint8_t) ((usage_def.is_relative ? DEVICE_INPUT_RELATIVE : 0) |
+                            (usage_def.is_array ? DEVICE_INPUT_ARRAY : 0) |
+                            (masked ? DEVICE_INPUT_INDEX_MASK : 0)),
+    };
 }
 
-uint32_t device_inputs_set(uint16_t interface, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map) {
+parsed_inputs_t device_inputs_start(uint16_t interface) {
     device_inputs_erase(interface);
+    uint16_t room = DEVICE_INPUTS_MAX - device_inputs_in_use;
     if (ndevice_interfaces >= sizeof(device_interface_list) / sizeof(device_interface_list[0])) {
-        return 1;
+        room = 0;
     }
-    uint16_t first = device_inputs_in_use;
-    uint16_t n;
-    uint32_t dropped = pack_inputs(device_input_pool + first, DEVICE_INPUTS_MAX - first, usage_map, &n);
-    device_inputs_in_use += n;
-    if (n > 0) {
-        device_interface_list[ndevice_interfaces++] = { .interface = interface, .first = first, .count = (uint16_t) (device_inputs_in_use - first) };
+    return { .items = device_input_pool + device_inputs_in_use, .n = 0, .room = room, .dropped = 0 };
+}
+
+void device_inputs_commit(uint16_t interface, parsed_inputs_t& inputs) {
+    std::sort(inputs.begin(), inputs.end(), [](const packed_input_t& a, const packed_input_t& b) {
+        return (a.report_id != b.report_id) ? (a.report_id < b.report_id) : (a.usage < b.usage);
+    });
+    if (inputs.n > 0) {
+        device_interface_list[ndevice_interfaces++] = { .interface = interface, .first = device_inputs_in_use, .count = inputs.n };
+        device_inputs_in_use += inputs.n;
     }
-    return dropped;
 }
 
 void parse_descriptor(uint16_t vendor_id, uint16_t product_id, const uint8_t* report_descriptor, int len, uint16_t interface, uint8_t itf_num) {
@@ -381,27 +352,19 @@ void parse_descriptor(uint16_t vendor_id, uint16_t product_id, const uint8_t* re
         my_mutex_exit(MutexId::THEIR_USAGES);
         return;
     }
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> usage_map;
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> output_usage_map;
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> feature_usage_map;
-    auto their_report_sizes_map = parse_descriptor(
-        usage_map,
-        output_usage_map,
-        feature_usage_map,
-        info->has_report_id,
-        report_descriptor,
-        len);
-    info->ps_auth_reports = feature_usage_map.count(0x03) && feature_usage_map.count(0xF0) && feature_usage_map.count(0xF1) &&
-                            feature_usage_map.count(0xF2) && feature_usage_map.count(0xF3);
-    feature_usage_map.clear();
-    apply_quirks(vendor_id, product_id, usage_map, report_descriptor, len, itf_num);
-    add_synthetic_dpad_usages(usage_map);
-    uint32_t dropped = device_inputs_set(interface, usage_map);
-    if (dropped > 0) {
-        log_message(LogType::GENERAL, "Too many inputs, %lu of %04x:%04x's ignored", (unsigned long) dropped, vendor_id, product_id);
+    parsed_inputs_t inputs = device_inputs_start(interface);
+    parsed_outputs_t outputs = device_outputs_start(*info);
+    uint32_t feature_report_ids[8] = {};
+    parse_descriptor(&inputs, &outputs, feature_report_ids, info->has_report_id, report_descriptor, len);
+    auto has_feature = [&feature_report_ids](uint8_t report_id) { return (feature_report_ids[report_id / 32] >> (report_id % 32)) & 1; };
+    info->ps_auth_reports = has_feature(0x03) && has_feature(0xF0) && has_feature(0xF1) && has_feature(0xF2) && has_feature(0xF3);
+    apply_quirks(vendor_id, product_id, inputs, report_descriptor, len, itf_num);
+    add_synthetic_dpad_usages(inputs);
+    device_inputs_commit(interface, inputs);
+    if (inputs.dropped > 0) {
+        log_message(LogType::GENERAL, "Too many inputs, %lu of %04x:%04x's ignored", (unsigned long) inputs.dropped, vendor_id, product_id);
     }
-    usage_map.clear();
-    dropped = device_outputs_set(*info, output_usage_map, their_report_sizes_map[ReportType::OUTPUT]);
+    uint32_t dropped = outputs.dropped + device_outputs_commit(*info, outputs);
     if (dropped > 0) {
         log_message(LogType::GENERAL, "Too many outputs, %lu of %04x:%04x's ignored", (unsigned long) dropped, vendor_id, product_id);
     }
@@ -444,6 +407,58 @@ struct local_usage_t {
     bool extended;  // 4-byte usage with its own page
 };
 
+// The usages since the last main item, in order. Real descriptors have up to a few
+// dozen; the rest are ignored.
+#ifndef LOCAL_USAGES_MAX
+#define LOCAL_USAGES_MAX 128
+#endif
+struct local_usages_t {
+    uint32_t usages[LOCAL_USAGES_MAX];
+    uint32_t extended[(LOCAL_USAGES_MAX + 31) / 32];
+    uint16_t first;
+    uint16_t last;  // one past
+    bool overflow;
+
+    bool empty() const { return first == last; }
+    void clear() { first = last = 0; }
+    local_usage_t at(uint16_t i) const { return { usages[i], ((extended[i / 32] >> (i % 32)) & 1) != 0 }; }
+    void set(uint16_t i, local_usage_t usage) {
+        usages[i] = usage.usage;
+        extended[i / 32] = (extended[i / 32] & ~(1u << (i % 32))) | ((uint32_t) usage.extended << (i % 32));
+    }
+    void push_back(local_usage_t usage) {
+        if (last >= LOCAL_USAGES_MAX) {
+            overflow = true;
+            return;
+        }
+        set(last++, usage);
+    }
+    local_usage_t front() const { return at(first); }
+    void pop_front() { first++; }
+};
+
+// The parser's working state is static to keep it off the stack; everything that
+// parses holds THEIR_USAGES.
+static local_usages_t local_usages;
+parsed_report_t parsed_reports[PARSED_REPORTS_MAX];
+uint16_t nparsed_reports = 0;
+static bool parsed_reports_overflow;
+
+// The bit position so far in this report, or NULL if there are too many.
+static uint16_t* report_bits(ReportType type, uint8_t report_id) {
+    for (uint16_t i = 0; i < nparsed_reports; i++) {
+        if ((parsed_reports[i].type == type) && (parsed_reports[i].report_id == report_id)) {
+            return &parsed_reports[i].bits;
+        }
+    }
+    if (nparsed_reports >= PARSED_REPORTS_MAX) {
+        parsed_reports_overflow = true;
+        return NULL;
+    }
+    parsed_reports[nparsed_reports] = { .type = type, .report_id = report_id, .bits = 0 };
+    return &parsed_reports[nparsed_reports++].bits;
+}
+
 static int32_t sign_extend(uint32_t value, uint8_t item_size) {
     if (item_size == 0) {
         return 0;
@@ -462,15 +477,17 @@ static void rebind_usage_page(local_usage_t& usage, uint32_t usage_page) {
     usage.usage = (usage_page << 16) | (usage.usage & 0xFFFF);
 }
 
-static void apply_last_usage_page(std::deque<local_usage_t>& usages, local_usage_t& usage_minimum, local_usage_t& usage_maximum, uint32_t usage_page) {
-    for (auto it = usages.rbegin(); it != usages.rend(); it++) {
-        if (it->extended) {
+static void apply_last_usage_page(local_usages_t& usages, local_usage_t& usage_minimum, local_usage_t& usage_maximum, uint32_t usage_page) {
+    for (uint16_t i = usages.last; i > usages.first; i--) {
+        local_usage_t usage = usages.at(i - 1);
+        if (usage.extended) {
             continue;
         }
-        if ((it->usage >> 16) == usage_page) {
+        if ((usage.usage >> 16) == usage_page) {
             break;
         }
-        rebind_usage_page(*it, usage_page);
+        rebind_usage_page(usage, usage_page);
+        usages.set(i - 1, usage);
     }
     if (!usage_minimum.extended) {
         rebind_usage_page(usage_minimum, usage_page);
@@ -482,20 +499,24 @@ static void apply_last_usage_page(std::deque<local_usage_t>& usages, local_usage
 
 #define GLOBAL_STACK_SIZE 4
 
-std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_descriptor(
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& input_usage_map,
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& output_usage_map,
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& feature_usage_map,
+template <typename OUT>
+void parse_descriptor(
+    parsed_inputs_t* inputs,
+    usage_list_t<OUT>* outputs,
+    uint32_t* feature_report_ids,
     bool& has_report_id,
     const uint8_t* report_descriptor,
     int len) {
     int idx = 0;
 
-    std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> bitpos;  // in/out/feature -> report_id -> bitpos
+    nparsed_reports = 0;
+    parsed_reports_overflow = false;
     global_state_t g;
     global_state_t global_stack[GLOBAL_STACK_SIZE];
     int global_stack_depth = 0;
-    std::deque<local_usage_t> usages;
+    local_usages_t& usages = local_usages;
+    usages.clear();
+    usages.overflow = false;
     local_usage_t usage_minimum = { 0, false };
     local_usage_t usage_maximum = { 0, false };
     bool have_usage_minimum = false;
@@ -503,10 +524,52 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
     uint32_t collection_depth = 0;
     uint8_t tlc = 0;  // the top-level collection we're in
 
-    std::unordered_map<ReportType, std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>*> usage_map;
-    usage_map[ReportType::INPUT] = &input_usage_map;
-    usage_map[ReportType::OUTPUT] = &output_usage_map;
-    usage_map[ReportType::FEATURE] = &feature_usage_map;
+    auto mark_usage = [&](
+                          ReportType report_type,
+                          uint32_t usage,
+                          uint8_t report_id,
+                          uint16_t bitpos,
+                          uint8_t size,
+                          bool is_relative,
+                          int32_t logical_minimum,
+                          int32_t logical_maximum,
+                          bool is_array,
+                          uint32_t index,
+                          uint32_t count,
+                          uint32_t usage_maximum,
+                          uint8_t tlc) {
+        if (bitpos >= (8 * ((report_id == 0) ? 64 : 63))) {
+            // We don't currently handle reports longer than 64 bytes so let's save some memory.
+            // It's probably a broken descriptor anyway.
+            return;
+        }
+        usage_def_t usage_def = {
+            .report_id = report_id,
+            .size = size,
+            .bitpos = bitpos,
+            .is_relative = is_relative,
+            .is_array = is_array,
+            .tlc = tlc,
+            .logical_minimum = logical_minimum,
+            .logical_maximum = logical_maximum,
+            .index = index,
+            .count = count,
+            .usage_maximum = usage_maximum,
+        };
+        switch (report_type) {
+            case ReportType::INPUT:
+                add_usage(inputs, usage, report_id, usage_def);
+                break;
+            case ReportType::OUTPUT:
+                add_usage(outputs, usage, report_id, usage_def);
+                break;
+            case ReportType::FEATURE:
+                if (feature_report_ids != NULL) {
+                    feature_report_ids[report_id / 32] |= 1u << (report_id % 32);
+                }
+                break;
+        }
+    };
 
     auto clear_local_items = [&]() {
         usages.clear();
@@ -558,7 +621,12 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                 apply_last_usage_page(usages, usage_minimum, usage_maximum, g.usage_page);
                 ReportType report_type = item_to_report_type(item);
                 bool relative = value & (1 << 2);
-                uint16_t& pos = bitpos[report_type][g.report_id];
+                uint16_t* report_pos = report_bits(report_type, g.report_id);
+                if (report_pos == NULL) {
+                    clear_local_items();
+                    break;
+                }
+                uint16_t& pos = *report_pos;
                 // past this, mark_usage() ignores fields (see there)
                 uint32_t max_bitpos = 8 * ((g.report_id == 0) ? 64 : 63);
                 if (g.report_size == 0) {
@@ -574,7 +642,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                                 break;
                             }
                             mark_usage(
-                                usage_map[report_type],
+                                report_type,
                                 usage,
                                 g.report_id,
                                 pos,
@@ -607,7 +675,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                             }
 
                             mark_usage(
-                                usage_map[report_type],
+                                report_type,
                                 usage,
                                 g.report_id,
                                 pos,
@@ -632,7 +700,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                             std::min(usage_maximum.usage, usage_minimum.usage + g.unsigned_logical_maximum - g.logical_minimum);
 
                         mark_usage(
-                            usage_map[report_type],
+                            report_type,
                             usage_minimum.usage,
                             g.report_id,
                             pos,
@@ -653,7 +721,7 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
                             usages.pop_front();
 
                             mark_usage(
-                                usage_map[report_type],
+                                report_type,
                                 usage,
                                 g.report_id,
                                 pos,
@@ -743,14 +811,13 @@ std::unordered_map<ReportType, std::unordered_map<uint8_t, uint16_t>> parse_desc
         }
     }
 
-    for (auto& [report_type, rep_id_bitpos] : bitpos) {
-        for (auto& [report_id_, position] : rep_id_bitpos) {
-            position /= 8;  // final bit position becomes report size in bytes
-        }
+    if (usages.overflow || parsed_reports_overflow) {
+        log_message(LogType::GENERAL, "Too many %s in a descriptor, some ignored", usages.overflow ? "usages in a row" : "reports");
     }
-
-    return bitpos;
 }
+
+template void parse_descriptor(parsed_inputs_t*, parsed_inputs_t*, uint32_t*, bool&, const uint8_t*, int);
+template void parse_descriptor(parsed_inputs_t*, parsed_outputs_t*, uint32_t*, bool&, const uint8_t*, int);
 
 // A user-defined descriptor for our side: walk it cheaply first, so that the
 // parser and the code using its output don't get fed something that makes
@@ -759,10 +826,10 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
     const uint32_t MAX_REPORT_SIZE_BITS = 32;
     const uint32_t MAX_REPORT_COUNT = 1024;
     const uint32_t MAX_USAGE_RANGE = 4096;
-    // Every field with a usage becomes an entry in the parser's maps (~56
-    // bytes each on the device). Real descriptors have up to ~160 (our own
-    // mouse and keyboard descriptor 153), but within the other limits one
-    // could have tens of thousands and run the device out of memory at boot.
+    // Every field with a usage becomes an entry in our inputs (OUR_INPUTS_MAX).
+    // Real descriptors have up to ~160 (our own mouse and keyboard descriptor
+    // 153), but within the other limits one could have tens of thousands and
+    // take a long time to parse.
     const uint32_t MAX_USAGE_FIELDS = 512;
     uint32_t usage_fields = 0;
     uint32_t usage_count = 0;  // Usage items since the last main item

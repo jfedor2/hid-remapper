@@ -3630,16 +3630,11 @@ void update_their_descriptor_derivates() {
 }
 
 void parse_our_descriptor() {
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_usages;
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_feature_usages;
-    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> our_out_usages;
-
     // What's left of relative movement belonged to the old inputs.
     std::fill(accumulated, accumulated + OUR_INPUTS_MAX, 0);
     nour_inputs = 0;
     nour_input_order = 0;
     our_usages_rle.clear();
-    device_inputs_erase(OUR_OUT_INTERFACE);
     our_out_has_report_id = false;
     our_tlcs = 0;
     our_array_range_usages.clear();
@@ -3660,32 +3655,43 @@ void parse_our_descriptor() {
         descriptor = boot_mouse_report_descriptor;
         descriptor_length = boot_mouse_report_descriptor_length;
     }
-    auto report_sizes_map = parse_descriptor(
-        our_usages,
-        our_out_usages,
-        our_feature_usages,
-        our_out_has_report_id,
-        descriptor, descriptor_length);
-    device_inputs_set(OUR_OUT_INTERFACE, our_out_usages);
-    our_out_usages.clear();
+    // our outputs are inputs (from the host)
+    my_mutex_enter(MutexId::THEIR_USAGES);
+    parsed_inputs_t our_usages = { .items = our_inputs, .n = 0, .room = OUR_INPUTS_MAX, .dropped = 0 };
+    parsed_inputs_t our_out_usages = device_inputs_start(OUR_OUT_INTERFACE);
+    parse_descriptor(&our_usages, &our_out_usages, NULL, our_out_has_report_id, descriptor, descriptor_length);
+    device_inputs_commit(OUR_OUT_INTERFACE, our_out_usages);
+    nour_inputs = our_usages.n;
+    std::sort(our_inputs, our_inputs + nour_inputs, [](const packed_input_t& a, const packed_input_t& b) {
+        return (a.report_id != b.report_id) ? (a.report_id < b.report_id) : (a.usage < b.usage);
+    });
 
-    our_reports.reserve(report_sizes_map[ReportType::INPUT].size());
-    for (auto const& [report_id, size] : report_sizes_map[ReportType::INPUT]) {
+    for (uint16_t i = 0; i < nparsed_reports; i++) {
+        if (parsed_reports[i].type != ReportType::INPUT) {
+            continue;
+        }
+        uint16_t size = parsed_reports[i].bits / 8;
         our_report_t our_report = {
-            .id = report_id,
+            .id = parsed_reports[i].report_id,
             .size = size,
             .buffer = new uint8_t[4 * size],
         };
         memset(our_report.buffer, 0, 4 * size);
         our_reports.push_back(our_report);
     }
+    my_mutex_exit(MutexId::THEIR_USAGES);
+    if ((our_usages.dropped > 0) || (our_out_usages.dropped > 0)) {
+        log_message(LogType::GENERAL, "Too many inputs, %lu of our descriptor's ignored", (unsigned long) (our_usages.dropped + our_out_usages.dropped));
+    }
     // send them in a fixed order (by report ID)
     std::sort(our_reports.begin(), our_reports.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
 
     scratch_list<tlc_range_t> our_usage_ranges;
-    for (auto const& [report_id, usage_map] : our_usages) {
-        our_report_t* our_report = find_our_report(report_id);
-        for (auto const& [usage, usage_def] : usage_map) {
+    for (uint16_t i = 0; i < nour_inputs; i++) {
+        uint32_t usage = our_inputs[i].usage;
+        usage_def_t usage_def = unpack_input(our_inputs[i]);
+        our_report_t* our_report = find_our_report(our_inputs[i].report_id);
+        {
             if (usage_def.usage_maximum == 0) {
                 our_tlcs |= (uint64_t) 1 << usage_def.tlc;
                 if (usage == DPAD_USAGE) {
@@ -3719,11 +3725,6 @@ void parse_our_descriptor() {
 
     rlencode(our_usage_ranges, our_usages_rle);
 
-    uint32_t dropped = pack_inputs(our_inputs, OUR_INPUTS_MAX, our_usages, &nour_inputs);
-    if (dropped > 0) {
-        log_message(LogType::GENERAL, "Too many inputs, %lu of our descriptor's ignored", (unsigned long) dropped);
-    }
-    our_usages.clear();
     for (uint16_t i = 0; i < nour_inputs; i++) {
         if (our_inputs[i].range == 0) {
             our_input_order[nour_input_order++] = i;

@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 
-#include <unordered_map>
 
 #include "types.h"
 
@@ -123,8 +122,54 @@ uint8_t* out_report_prev(const out_report_t& report);
 extern bool device_outputs_moved;
 
 usage_def_t unpack_input(const packed_input_t& input);
-// Packs the inputs into an array, sorted by report ID and usage. Returns how many didn't fit.
-uint32_t pack_inputs(packed_input_t* inputs, uint16_t room, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, uint16_t* npacked);
+packed_input_t pack_input(uint32_t usage, uint8_t report_id, const usage_def_t& usage_def);
+
+// Where the descriptor parser puts what it finds: a fixed-size array of inputs
+// (packed_input_t) or outputs (device_output_t), one per report ID and usage, in no
+// particular order. What doesn't fit is counted in dropped.
+template <typename T>
+struct usage_list_t {
+    T* items;
+    uint16_t n;
+    uint16_t room;
+    uint32_t dropped;
+
+    T* begin() { return items; }
+    T* end() { return items + n; }
+    T* find(uint8_t report_id, uint32_t usage) {
+        for (uint16_t i = 0; i < n; i++) {
+            if ((items[i].usage == usage) && (items[i].report_id == report_id)) {
+                return &items[i];
+            }
+        }
+        return NULL;
+    }
+    // Adds a zeroed one that isn't there yet. NULL if there's no room.
+    T* add(uint8_t report_id, uint32_t usage) {
+        if (n >= room) {
+            dropped++;
+            return NULL;
+        }
+        items[n] = T{};
+        items[n].usage = usage;
+        items[n].report_id = report_id;
+        return &items[n++];
+    }
+    // Finds it, or adds a zeroed one.
+    T* get(uint8_t report_id, uint32_t usage) {
+        T* found = find(report_id, usage);
+        return (found != NULL) ? found : add(report_id, usage);
+    }
+    void erase(T* item) {
+        *item = items[--n];
+    }
+    void clear() {
+        n = 0;
+    }
+};
+
+typedef usage_list_t<packed_input_t> parsed_inputs_t;
+typedef usage_list_t<device_output_t> parsed_outputs_t;
 
 device_inputs_t device_inputs(uint16_t interface);
 device_inputs_t device_inputs(uint16_t interface, uint8_t report_id);
@@ -132,8 +177,10 @@ device_inputs_t device_inputs(uint16_t interface, uint8_t report_id);
 const device_interface_t* device_interfaces_begin();
 const device_interface_t* device_interfaces_end();
 void device_inputs_erase(uint16_t interface);
-// Replaces the interface's inputs. Returns how many didn't fit.
-uint32_t device_inputs_set(uint16_t interface, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map);
+// The interface's inputs are made in the pool's free space: erase its old ones, fill the
+// list, then commit it. Nothing else can change the pool in between (THEIR_USAGES).
+parsed_inputs_t device_inputs_start(uint16_t interface);
+void device_inputs_commit(uint16_t interface, parsed_inputs_t& inputs);
 // For the config tool: how many entries there are and how many are used.
 uint16_t device_inputs_used();
 
