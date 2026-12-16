@@ -67,6 +67,120 @@ void mark_usage(
 interface_info_t interfaces[MAX_INTERFACES];
 bool our_out_has_report_id = false;
 
+// Each interface's outputs together, sorted by usage; the output reports in the order they
+// were added, their buffers in the same order. Removing an interface's closes the gap.
+static device_output_t device_output_pool[DEVICE_OUTPUTS_MAX];
+static uint16_t device_outputs_in_use = 0;
+out_report_t out_reports[OUT_REPORTS_MAX];
+uint8_t nout_reports = 0;
+static uint8_t out_report_buffers[2][OUT_REPORT_BYTES_MAX];  // to send, sent last
+static uint16_t out_report_bytes_in_use = 0;
+bool device_outputs_moved = false;
+
+device_outputs_t device_outputs(const interface_info_t& info) {
+    return { device_output_pool + info.first_output, device_output_pool + info.first_output + info.noutputs };
+}
+
+const out_report_t* find_out_report(uint16_t interface, uint8_t report_id) {
+    for (uint8_t i = 0; i < nout_reports; i++) {
+        if ((out_reports[i].interface == interface) && (out_reports[i].report_id == report_id)) {
+            return &out_reports[i];
+        }
+    }
+    return NULL;
+}
+
+uint8_t* out_report_data(const out_report_t& report) {
+    return out_report_buffers[0] + report.offset;
+}
+
+uint8_t* out_report_prev(const out_report_t& report) {
+    return out_report_buffers[1] + report.offset;
+}
+
+static void device_outputs_erase(interface_info_t& info) {
+    if (info.noutputs > 0) {
+        uint16_t first = info.first_output;
+        uint16_t count = info.noutputs;
+        memmove(device_output_pool + first, device_output_pool + first + count, (device_outputs_in_use - first - count) * sizeof(device_output_t));
+        device_outputs_in_use -= count;
+        for (auto& other : interfaces) {
+            if (other.used && (other.first_output > first)) {
+                other.first_output -= count;
+            }
+        }
+        info.noutputs = 0;
+        device_outputs_moved = true;
+    }
+    uint8_t kept = 0;
+    uint16_t offset = 0;
+    for (uint8_t i = 0; i < nout_reports; i++) {
+        out_report_t report = out_reports[i];
+        if (report.interface == info.interface) {
+            device_outputs_moved = true;
+            continue;
+        }
+        for (auto& buffer : out_report_buffers) {
+            memmove(buffer + offset, buffer + report.offset, report.size);
+        }
+        report.offset = offset;
+        offset += report.size;
+        out_reports[kept++] = report;
+    }
+    nout_reports = kept;
+    out_report_bytes_in_use = offset;
+}
+
+// Returns how many outputs didn't fit.
+static uint32_t device_outputs_set(interface_info_t& info, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, const std::unordered_map<uint8_t, uint16_t>& report_sizes) {
+    device_outputs_erase(info);
+    uint32_t dropped = 0;
+    info.first_output = device_outputs_in_use;
+    for (auto const& [report_id, usages] : usage_map) {
+        for (auto const& [usage, usage_def] : usages) {
+            if (device_outputs_in_use >= DEVICE_OUTPUTS_MAX) {
+                dropped++;
+                continue;
+            }
+            device_output_pool[device_outputs_in_use++] = {
+                .usage = usage,
+                .bitpos = usage_def.bitpos,
+                .size = usage_def.size,
+                .report_id = report_id,
+                .tlc = usage_def.tlc,
+            };
+        }
+    }
+    info.noutputs = device_outputs_in_use - info.first_output;
+    std::sort(device_output_pool + info.first_output, device_output_pool + device_outputs_in_use, [](const device_output_t& a, const device_output_t& b) {
+        return (a.usage != b.usage) ? (a.usage < b.usage) : (a.report_id < b.report_id);
+    });
+    uint8_t first_report = nout_reports;
+    uint16_t first_byte = out_report_bytes_in_use;
+    for (auto const& [report_id, size] : report_sizes) {
+        if ((size > 255) || (nout_reports >= OUT_REPORTS_MAX) || (out_report_bytes_in_use + size > OUT_REPORT_BYTES_MAX)) {
+            dropped++;
+            continue;
+        }
+        out_reports[nout_reports++] = { .interface = info.interface, .offset = out_report_bytes_in_use, .report_id = report_id, .size = (uint8_t) size };
+        for (auto& buffer : out_report_buffers) {
+            memset(buffer + out_report_bytes_in_use, 0, size);
+        }
+        out_report_bytes_in_use += size;
+    }
+    std::sort(out_reports + first_report, out_reports + nout_reports, [](const out_report_t& a, const out_report_t& b) { return a.report_id < b.report_id; });
+    // the buffers are all zeros, so they don't have to move with the reports
+    uint16_t offset = first_byte;
+    for (uint8_t i = first_report; i < nout_reports; i++) {
+        out_reports[i].offset = offset;
+        offset += out_reports[i].size;
+    }
+    if ((info.noutputs > 0) || (nout_reports > first_report)) {
+        device_outputs_moved = true;
+    }
+    return dropped;
+}
+
 interface_info_t* find_interface(uint16_t interface) {
     for (auto& info : interfaces) {
         if (info.used && (info.interface == interface)) {
@@ -268,13 +382,18 @@ void parse_descriptor(uint16_t vendor_id, uint16_t product_id, const uint8_t* re
         return;
     }
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> usage_map;
+    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> output_usage_map;
+    std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> feature_usage_map;
     auto their_report_sizes_map = parse_descriptor(
         usage_map,
-        their_out_usages[interface],
-        their_feature_usages[interface],
+        output_usage_map,
+        feature_usage_map,
         info->has_report_id,
         report_descriptor,
         len);
+    info->ps_auth_reports = feature_usage_map.count(0x03) && feature_usage_map.count(0xF0) && feature_usage_map.count(0xF1) &&
+                            feature_usage_map.count(0xF2) && feature_usage_map.count(0xF3);
+    feature_usage_map.clear();
     apply_quirks(vendor_id, product_id, usage_map, report_descriptor, len, itf_num);
     add_synthetic_dpad_usages(usage_map);
     uint32_t dropped = device_inputs_set(interface, usage_map);
@@ -282,18 +401,9 @@ void parse_descriptor(uint16_t vendor_id, uint16_t product_id, const uint8_t* re
         log_message(LogType::GENERAL, "Too many inputs, %lu of %04x:%04x's ignored", (unsigned long) dropped, vendor_id, product_id);
     }
     usage_map.clear();
-
-    for (auto const& [report_id, size] : their_report_sizes_map[ReportType::OUTPUT]) {
-        out_report_sizes[(interface << 16) | report_id] = size;
-        out_reports[(interface << 16) | report_id] = new uint8_t[size];
-        memset(out_reports[(interface << 16) | report_id], 0, size);
-        prev_out_reports[(interface << 16) | report_id] = new uint8_t[size];
-        memset(prev_out_reports[(interface << 16) | report_id], 0, size);
-    }
-    for (auto const& [report_id, usage_map] : their_out_usages[interface]) {
-        for (auto const& [usage, usage_def] : usage_map) {
-            their_out_usages_flat[usage].push_back((interface << 16) | report_id);
-        }
+    dropped = device_outputs_set(*info, output_usage_map, their_report_sizes_map[ReportType::OUTPUT]);
+    if (dropped > 0) {
+        log_message(LogType::GENERAL, "Too many outputs, %lu of %04x:%04x's ignored", (unsigned long) dropped, vendor_id, product_id);
     }
 
     my_mutex_exit(MutexId::THEIR_USAGES);
@@ -811,48 +921,8 @@ void clear_descriptor_data(uint8_t dev_addr) {
     for (auto& info : interfaces) {
         if (info.used && ((info.interface >> 8) == dev_addr)) {
             device_inputs_erase(info.interface);
+            device_outputs_erase(info);
             info.used = false;
-        }
-    }
-
-    for (auto it = their_feature_usages.cbegin(); it != their_feature_usages.cend();) {
-        uint16_t dev_addr_interface = it->first;
-        if (dev_addr_interface >> 8 == dev_addr) {
-            it = their_feature_usages.erase(it);
-        } else {
-            it++;
-        }
-    }
-
-    for (auto it = their_out_usages.cbegin(); it != their_out_usages.cend();) {
-        uint16_t dev_addr_interface = it->first;
-        if (dev_addr_interface >> 8 == dev_addr) {
-            it = their_out_usages.erase(it);
-        } else {
-            it++;
-        }
-    }
-
-    for (auto it = out_reports.cbegin(); it != out_reports.cend();) {
-        uint32_t dev_addr_int_rep_id = it->first;
-        if (dev_addr_int_rep_id >> 24 == dev_addr) {
-            out_report_sizes.erase(dev_addr_int_rep_id);
-            delete[] prev_out_reports[dev_addr_int_rep_id];
-            prev_out_reports.erase(dev_addr_int_rep_id);
-            delete[] out_reports[dev_addr_int_rep_id];
-            it = out_reports.erase(it);
-        } else {
-            it++;
-        }
-    }
-
-    for (auto& [usage, addr_int_rep_id_vector] : their_out_usages_flat) {
-        for (auto it = addr_int_rep_id_vector.cbegin(); it != addr_int_rep_id_vector.cend();) {
-            if ((*it) >> 24 == dev_addr) {
-                it = addr_int_rep_id_vector.erase(it);
-            } else {
-                it++;
-            }
         }
     }
 

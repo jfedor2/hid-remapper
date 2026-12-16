@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "device_inputs.h"
 #include "globals.h"
 #include "ps_auth.h"
 #include "remapper.h"
@@ -41,11 +42,8 @@ static const uint8_t output_0x03[] = {
 static const uint8_t output_0xf3[] = { 0x0, 0x38, 0x38, 0, 0, 0, 0 };
 
 void ps4_device_connected(uint16_t interface, uint16_t vid, uint16_t pid) {
-    if (their_feature_usages[interface].count(0x03) &&
-        their_feature_usages[interface].count(0xF0) &&
-        their_feature_usages[interface].count(0xF1) &&
-        their_feature_usages[interface].count(0xF2) &&
-        their_feature_usages[interface].count(0xF3)) {
+    const interface_info_t* info = find_interface(interface);
+    if ((info != NULL) && info->ps_auth_reports) {
         printf("ps auth candidate detected\n");
         if (auth_dev == 0) {
             auth_dev = interface;

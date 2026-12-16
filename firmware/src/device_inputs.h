@@ -64,6 +64,9 @@ struct interface_info_t {
     uint16_t port;  // port_path(), 0 until device_connected_callback()
     bool used;
     bool has_report_id;
+    bool ps_auth_reports;  // it has the feature reports that PS4 authentication uses
+    uint16_t first_output;  // in the outputs pool
+    uint16_t noutputs;
 };
 extern interface_info_t interfaces[MAX_INTERFACES];
 // NULL if we don't know it.
@@ -72,6 +75,52 @@ interface_info_t* find_interface(uint16_t interface);
 interface_info_t* add_interface(uint16_t interface);
 // Whether our own descriptor's reports have IDs (OUR_OUT_INTERFACE isn't in interfaces).
 extern bool our_out_has_report_id;
+
+// The devices' outputs (usages in their output reports) and their output reports. What
+// doesn't fit is ignored and logged.
+#ifndef DEVICE_OUTPUTS_MAX
+#define DEVICE_OUTPUTS_MAX 256
+#endif
+#ifndef OUT_REPORTS_MAX
+#define OUT_REPORTS_MAX 48
+#endif
+#ifndef OUT_REPORT_BYTES_MAX
+#define OUT_REPORT_BYTES_MAX 1536
+#endif
+
+struct device_output_t {
+    uint32_t usage;
+    uint16_t bitpos;
+    uint8_t size;
+    uint8_t report_id;
+    uint8_t tlc;
+};
+
+struct out_report_t {
+    uint16_t interface;
+    uint16_t offset;  // in the buffers
+    uint8_t report_id;
+    uint8_t size;
+};
+
+// An interface's outputs, sorted by usage.
+struct device_outputs_t {
+    const device_output_t* first;
+    const device_output_t* last;  // one past
+    const device_output_t* begin() const { return first; }
+    const device_output_t* end() const { return last; }
+};
+device_outputs_t device_outputs(const interface_info_t& info);
+
+extern out_report_t out_reports[OUT_REPORTS_MAX];
+extern uint8_t nout_reports;
+const out_report_t* find_out_report(uint16_t interface, uint8_t report_id);
+// What we're going to send and what we sent last.
+uint8_t* out_report_data(const out_report_t& report);
+uint8_t* out_report_prev(const out_report_t& report);
+// Set when the outputs or the output reports change: pointers to the buffers aren't
+// valid until the device rebuild makes them again (and clears this).
+extern bool device_outputs_moved;
 
 usage_def_t unpack_input(const packed_input_t& input);
 // Packs the inputs into an array, sorted by report ID and usage. Returns how many didn't fit.

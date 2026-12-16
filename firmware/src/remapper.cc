@@ -2283,7 +2283,7 @@ void process_mapping() {
             if (register_target) {
                 value *= 1000;
             }
-            if ((value != rev_map.default_value) || register_target) {
+            if (((value != rev_map.default_value) || register_target) && !(rev_map.to_devices && device_outputs_moved)) {
                 for (auto const& out_usage_def : rev_map.our_usages()) {
                     if (out_usage_def.array_count == 0) {
                         uint32_t effective_value = value;
@@ -2454,13 +2454,16 @@ void process_mapping() {
         }
     }
 
-    for (auto const [interface_report_id, report] : out_reports) {
+    // Until the device rebuild, what mappings would write to devices' outputs is wrong.
+    for (uint8_t i = 0; (i < nout_reports) && !device_outputs_moved; i++) {
         // XXX we assume everything is absolute
-        if (memcmp(report, prev_out_reports[interface_report_id], out_report_sizes[interface_report_id])) {
-            queue_out_report(interface_report_id >> 16, interface_report_id & 0xFF, report, out_report_sizes[interface_report_id]);
-            memcpy(prev_out_reports[interface_report_id], report, out_report_sizes[interface_report_id]);
+        const out_report_t& out_report = out_reports[i];
+        uint8_t* report = out_report_data(out_report);
+        if (memcmp(report, out_report_prev(out_report), out_report.size)) {
+            queue_out_report(out_report.interface, out_report.report_id, report, out_report.size);
+            memcpy(out_report_prev(out_report), report, out_report.size);
         }
-        memset(report, 0, out_report_sizes[interface_report_id]);
+        memset(report, 0, out_report.size);
     }
 
     processing_time += get_time() - now;
@@ -3525,28 +3528,33 @@ void update_their_descriptor_derivates() {
         set_source_kinds(rev_map);
     }
 
-    // The devices' outputs that a target goes to.
+    // The devices' outputs that a target goes to. Returns whether any device has it as an
+    // output (then it doesn't go to our own report even if no device's port matches).
     auto for_device_outputs = [](const reverse_mapping_t& rev_map, auto&& fn) -> bool {
-        auto search = their_out_usages_flat.find(rev_map.target);
-        if (search == their_out_usages_flat.end()) {
-            return false;
-        }
-        for (auto dev_addr_int_rep_id : search->second) {
-            const interface_info_t* info = find_interface(dev_addr_int_rep_id >> 16);
-            uint16_t port = (info != NULL) ? info->port : 0;
-            auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
-            // A target without a top-level collection goes to any device's output.
-            if (port_path_matches(rev_map.target_port, port) &&
-                ((rev_map.target_tlc == 0) || (rev_map.target_tlc == our_usage2.tlc))) {
-                fn((out_usage_def_t){
-                    .data = out_reports[dev_addr_int_rep_id],
-                    .len = out_report_sizes[dev_addr_int_rep_id],
-                    .size = our_usage2.size,
-                    .bitpos = our_usage2.bitpos,
-                });
+        bool found = false;
+        for (auto const& info : interfaces) {
+            if (!info.used) {
+                continue;
+            }
+            device_outputs_t outputs = device_outputs(info);
+            auto output = std::lower_bound(outputs.begin(), outputs.end(), rev_map.target, [](const device_output_t& a, uint32_t usage) { return a.usage < usage; });
+            for (; (output != outputs.end()) && (output->usage == rev_map.target); output++) {
+                found = true;
+                const out_report_t* report = find_out_report(info.interface, output->report_id);
+                // A target without a top-level collection goes to any device's output.
+                if ((report != NULL) &&
+                    port_path_matches(rev_map.target_port, info.port) &&
+                    ((rev_map.target_tlc == 0) || (rev_map.target_tlc == output->tlc))) {
+                    fn((out_usage_def_t){
+                        .data = out_report_data(*report),
+                        .len = report->size,
+                        .size = output->size,
+                        .bitpos = output->bitpos,
+                    });
+                }
             }
         }
-        return true;
+        return found;
     };
     size_t ndevice_out_usages = 0;
     for (auto const& rev_map : reverse_mapping) {
@@ -3612,6 +3620,7 @@ void update_their_descriptor_derivates() {
     keep(relative_usages, new_relative_usages, pieces[4]);
     keep(device_out_usages, new_device_out_usages, pieces[5]);
     keep(midi_states, new_midi_states, pieces[6]);
+    device_outputs_moved = false;
     for (auto& rev_map : reverse_mapping) {
         if (rev_map.ndevice_usages > 0) {
             rev_map.first_device_usage = device_out_usages.data() + (rev_map.first_device_usage - (out_usage_def_t*) old_device_out_usages);
