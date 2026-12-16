@@ -53,12 +53,13 @@ const uint8_t resolution_multiplier_masks[] = {
     H_RESOLUTION_BITMASK,
 };
 
-std::vector<reverse_mapping_t> reverse_mapping;
-std::vector<passthrough_t> passthroughs;  // in the same order as reverse_mapping, by target
-std::vector<reverse_mapping_t> reverse_mapping_macros;
-std::vector<reverse_mapping_t> reverse_mapping_layers;
-// All the targets' sources and outputs, so they're not a lot of small allocations.
-std::vector<map_source_t> map_sources;
+// What set_mapping_from_config() makes from the config. It's all in derived_arena (below).
+arena_vector<reverse_mapping_t> reverse_mapping;
+arena_vector<passthrough_t> passthroughs;  // in the same order as reverse_mapping, by target
+arena_vector<reverse_mapping_t> reverse_mapping_macros;
+arena_vector<reverse_mapping_t> reverse_mapping_layers;
+// All the targets' sources.
+arena_vector<map_source_t> map_sources;
 
 // What update_their_descriptor_derivates() makes, all in one block until it runs again: at
 // the top of the scratch area (see scratch_keep()) so that it doesn't leave holes in the
@@ -122,9 +123,9 @@ kept_array_t<used_input_t> used_inputs;  // non-array ones first in each report
 kept_array_t<range_state_t> range_states;
 kept_array_t<usage_def_t> rollover_usages;  // usage_def_t because array ranges make up their own
 
-std::vector<sticky_usage_t> sticky_usages;
-std::vector<sticky_layer_reset_t> sticky_layer_resets;
-std::vector<tap_hold_usage_t> tap_hold_usages;
+arena_vector<sticky_usage_t> sticky_usages;
+arena_vector<sticky_layer_reset_t> sticky_layer_resets;
+arena_vector<tap_hold_usage_t> tap_hold_usages;
 
 std::vector<usage_usage_def_t> our_array_range_usages;
 
@@ -179,16 +180,17 @@ struct keyed_input_list_t {
 };
 
 class input_lists_t {
-    static constexpr uint16_t CHUNK_SIZE = 32;
-    std::vector<keyed_input_list_t*> chunks;
-    std::vector<uint16_t> order;  // sorted by key
+    keyed_input_list_t* items = NULL;  // in the order they were added
+    uint16_t* order = NULL;            // sorted by key
+    uint16_t n = 0;
+    uint16_t capacity = 0;
 
     keyed_input_list_t& at(uint16_t i) const {
-        return chunks[i / CHUNK_SIZE][i % CHUNK_SIZE];
+        return items[i];
     }
 
-    std::vector<uint16_t>::iterator lower_bound(uint64_t key) {
-        return std::lower_bound(order.begin(), order.end(), key,
+    uint16_t* lower_bound(uint64_t key) {
+        return std::lower_bound(order, order + n, key,
             [this](uint16_t i, uint64_t key) { return at(i).key < key; });
     }
 
@@ -204,38 +206,69 @@ public:
         bool operator!=(const iterator& other) const { return i != other.i; }
     };
     iterator begin() const { return { this, 0 }; }
-    iterator end() const { return { this, (uint16_t) order.size() }; }
-
-    ~input_lists_t() { clear(); }
+    iterator end() const { return { this, n }; }
 
     input_list_t* find(uint64_t key) {
-        auto it = lower_bound(key);
-        return ((it != order.end()) && (at(*it).key == key)) ? &at(*it).list : NULL;
+        uint16_t* it = lower_bound(key);
+        return ((it != order + n) && (at(*it).key == key)) ? &at(*it).list : NULL;
     }
 
-    // There mustn't be one for the key already.
+    // There mustn't be one for the key already. NULL if there's no room.
     input_list_t* add(uint64_t key, const input_list_t& list) {
-        uint16_t i = order.size();
-        if (i == UINT16_MAX) {
+        if (n == capacity) {
             return NULL;
         }
-        if (i % CHUNK_SIZE == 0) {
-            chunks.push_back(new keyed_input_list_t[CHUNK_SIZE]);
-        }
+        uint16_t i = n;
         at(i) = { key, list };
-        order.insert(lower_bound(key), i);
+        uint16_t* pos = lower_bound(key);
+        memmove(pos + 1, pos, (order + n - pos) * sizeof(uint16_t));
+        *pos = i;
+        n++;
         return &at(i).list;
     }
 
-    void clear() {
-        for (auto chunk : chunks) {
-            delete[] chunk;
-        }
-        std::vector<keyed_input_list_t*>().swap(chunks);
-        std::vector<uint16_t>().swap(order);
+    // Room for this many, from the arena. false if there isn't, then there's room for none.
+    bool reserve(arena_t& arena, uint16_t count) {
+        items = arena.alloc<keyed_input_list_t>(count);
+        order = arena.alloc<uint16_t>(count);
+        n = 0;
+        capacity = ((items != NULL) && (order != NULL)) ? count : 0;
+        return capacity == count;
+    }
+
+    // Before the arena is reset.
+    void forget() {
+        items = NULL;
+        order = NULL;
+        n = 0;
+        capacity = 0;
     }
 };
 input_lists_t input_lists;
+
+// set_mapping_from_config()'s tables. Any config within the limits (config_store.h) fits,
+// with up to OUR_PASSTHROUGH_MAX sources from unmapped passthrough. A config unit is at most
+// one of these:
+//
+// - a mapping: an input list, a source, a reverse mapping and a register pointer,
+// - half of a tap/hold/sticky mapping: that, plus four more lists, a sticky usage, a sticky
+//   layer reset and a tap-hold usage,
+// - four expression ops, each of which can read an input (a list).
+//
+// A passthrough source is a list and either a source or a passthrough_t. The only targets
+// that unmapped passthrough alone gets a reverse mapping for are the two scroll axes.
+#ifndef OUR_PASSTHROUGH_MAX
+#define OUR_PASSTHROUGH_MAX 256
+#endif
+static constexpr size_t LIST_BYTES = sizeof(keyed_input_list_t) + sizeof(uint16_t);
+static constexpr size_t MAPPING_BYTES = LIST_BYTES + sizeof(map_source_t) + sizeof(reverse_mapping_t) + sizeof(register_ptrs_t);
+static constexpr size_t SPECIAL_MAPPING_BYTES = MAPPING_BYTES + 4 * LIST_BYTES + sizeof(sticky_usage_t) + sizeof(sticky_layer_reset_t) + sizeof(tap_hold_usage_t);
+static constexpr size_t UNIT_BYTES = std::max({ MAPPING_BYTES, (SPECIAL_MAPPING_BYTES + 1) / 2, 4 * LIST_BYTES });
+static constexpr size_t PASSTHROUGH_BYTES = LIST_BYTES + std::max(sizeof(passthrough_t), sizeof(map_source_t));
+// plus the scroll axes' reverse mappings, and alignment for each of the 12 tables
+static constexpr size_t DERIVED_BYTES = CONFIG_UNITS * UNIT_BYTES + OUR_PASSTHROUGH_MAX * PASSTHROUGH_BYTES + 2 * sizeof(reverse_mapping_t) + 12 * 8;
+alignas(8) static uint8_t derived_buffer[DERIVED_BYTES];
+static arena_t derived_arena(derived_buffer, sizeof(derived_buffer));
 
 // The states each list reads (offset/count in input_list_t), as input_state indexes.
 #ifndef INPUT_REFS_MAX
@@ -384,8 +417,26 @@ uint8_t monitor_report_idx = 0;
 #define DEFAULT_NREGISTERS 32
 static_assert(MAX_REGISTERS * 32 <= 65536);  // mappings to registers have a 16-bit bit position
 static_assert((MAX_MACROS <= 65535) && (MAX_EXPRESSIONS <= 65535));  // usage IDs
-std::vector<int32_t> registers;
-std::vector<register_ptrs_t> register_ptrs;
+// As many as the config uses.
+struct registers_t {
+    int32_t items[MAX_REGISTERS] = { 0 };
+    uint16_t n = 0;
+
+    // Like std::vector's: the ones it had keep their values, new ones are 0.
+    void resize(uint16_t count) {
+        if (count > n) {
+            std::fill(items + n, items + count, 0);
+        }
+        n = count;
+    }
+    uint16_t size() const { return n; }
+    int32_t* data() { return items; }
+    int32_t& operator[](uint16_t i) { return items[i]; }
+    int32_t* begin() { return items; }
+    int32_t* end() { return items + n; }
+};
+registers_t registers;
+arena_vector<register_ptrs_t> register_ptrs;
 uint16_t port_register = 0;  // port_path() the input state ops read from, set with PORT
 
 uint64_t frame_counter = 0;
@@ -1186,26 +1237,27 @@ void set_mapping_from_config() {
         }
     }
     registers.resize(std::min<uint16_t>(nregisters, MAX_REGISTERS));
-    registers.shrink_to_fit();
     invalidate_expr_input_cache();
 
-    // Free the old buffers (clear() would keep them) so they don't add to the peak.
-    std::vector<reverse_mapping_t>().swap(reverse_mapping);
-    std::vector<passthrough_t>().swap(passthroughs);
-    std::vector<reverse_mapping_t>().swap(reverse_mapping_macros);
-    std::vector<reverse_mapping_t>().swap(reverse_mapping_layers);
-    std::vector<map_source_t>().swap(map_sources);
+    reverse_mapping.forget();
+    passthroughs.forget();
+    reverse_mapping_macros.forget();
+    reverse_mapping_layers.forget();
+    map_sources.forget();
+    sticky_usages.forget();
+    sticky_layer_resets.forget();
+    tap_hold_usages.forget();
+    register_ptrs.forget();
+    input_lists.forget();
+    derived_arena.reset();
     used_state_slots = 0;
     first_free_state_slot = -1;
     nfree_state_slots = 0;
-    input_lists.clear();
     ninput_refs = 0;
     // The device interfaces' states go too, update_their_descriptor_derivates() makes new ones.
     forget_kept_tables();
     scratch_drop_kept(NULL, NULL);
-    register_ptrs.clear();
     memset(input_state, 0, sizeof(input_state));
-    sticky_layer_resets.clear();
     uint32_t gpio_in_mask_ = 0;
     uint32_t gpio_out_mask_ = 0;
 
@@ -1218,7 +1270,29 @@ void set_mapping_from_config() {
         }
         max_sources += device_inputs(OUR_OUT_INTERFACE).size();
     }
+    // Only so many from unmapped passthrough, see DERIVED_BYTES.
+    size_t passthrough_room = std::min<size_t>(max_sources - config_mappings.size(), OUR_PASSTHROUGH_MAX);
+    size_t passthrough_dropped = 0;
+    max_sources = config_mappings.size() + passthrough_room;
     sources_list.reserve(max_sources);
+
+    // Room for the tables we know the size of (or the most they can take) up front.
+    // The rest get theirs once we know how many there are.
+    size_t nspecial_mappings = 0;
+    for (auto const& mapping : config_mappings) {
+        if (mapping.flags & (MAPPING_FLAG_STICKY | MAPPING_FLAG_TAP | MAPPING_FLAG_HOLD)) {
+            nspecial_mappings++;
+        }
+    }
+    size_t nexpr_ops = 0;
+    for (auto const& expr : expressions) {
+        nexpr_ops += expr.size();
+    }
+    // A mapping's lists, four more for each tap/hold/sticky one, one per expression op, one per passthrough source.
+    size_t nlists = config_mappings.size() + 4 * nspecial_mappings + nexpr_ops + passthrough_room;
+    bool fits = input_lists.reserve(derived_arena, std::min<size_t>(nlists, UINT16_MAX)) &&
+                register_ptrs.reserve(derived_arena, config_mappings.size()) &&
+                sticky_layer_resets.reserve(derived_arena, nspecial_mappings);
 
     for (size_t i = 0; i < config_mappings.size(); i++) {
         auto const& mapping = config_mappings[i];
@@ -1348,8 +1422,9 @@ void set_mapping_from_config() {
     }
     my_mutex_exit(MutexId::MACROS);
 
-    sticky_usages.clear();
-    tap_hold_usages.clear();
+    fits = fits &&
+           sticky_usages.reserve(derived_arena, sticky_usage_map.size()) &&
+           tap_hold_usages.reserve(derived_arena, tap_hold_usage_set.size());
 
     for (auto const& [key, layer_mask] : sticky_usage_map) {
         uint32_t usage = key & 0xFFFFFFFF;
@@ -1402,6 +1477,10 @@ void set_mapping_from_config() {
             }
             uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(source, target_tlc);
             if (unmapped_layers) {
+                if (sources_list.size() == max_sources) {
+                    passthrough_dropped++;
+                    return;
+                }
                 const input_list_t* input = assign_input_list(source, 0, false, true);
                 if (input != NULL) {
                     sources_list.push_back((pending_source_t){
@@ -1435,7 +1514,9 @@ void set_mapping_from_config() {
             {
                 uint32_t usage = input.usage;
                 uint8_t unmapped_layers = unmapped_passthrough_layer_mask & ~mapped_layers(usage, 0);
-                if (unmapped_layers) {
+                if (unmapped_layers && (sources_list.size() == max_sources)) {
+                    passthrough_dropped++;
+                } else if (unmapped_layers) {
                     const input_list_t* input = assign_input_list(usage, 0, false, true);
                     if (input != NULL) {
                         // to any device's output
@@ -1454,6 +1535,9 @@ void set_mapping_from_config() {
     mapped_on_layers.release();
     tap_hold_usage_set.clear();
     sticky_usage_map.clear();
+    if (passthrough_dropped > 0) {
+        printf("Unmapped passthrough: %u inputs over the limit (%u) left out.\n", (unsigned) passthrough_dropped, OUR_PASSTHROUGH_MAX);
+    }
 
     // Group the sources by target. The order of sources within a target doesn't
     // matter (std::sort isn't stable, but it's deterministic).
@@ -1496,13 +1580,27 @@ void set_mapping_from_config() {
             n_others++;
         }
     }
-    reverse_mapping_macros.reserve(n_macros);
-    reverse_mapping_layers.reserve(n_layers);
-    reverse_mapping.reserve(n_others);
-    passthroughs.reserve(n_passthroughs);
-    map_sources.reserve(sources_list.size() - n_passthroughs);  // exactly, first_source points into it
+    fits = fits &&
+           reverse_mapping_macros.reserve(derived_arena, n_macros) &&
+           reverse_mapping_layers.reserve(derived_arena, n_layers) &&
+           reverse_mapping.reserve(derived_arena, n_others) &&
+           passthroughs.reserve(derived_arena, n_passthroughs) &&
+           map_sources.reserve(derived_arena, sources_list.size() - n_passthroughs);  // exactly, first_source points into it
+    if (!fits) {
+        // Can't happen within the limits, see DERIVED_BYTES.
+        printf("The tables made from the config don't fit, nothing is mapped.\n");
+        reverse_mapping.forget();
+        passthroughs.forget();
+        reverse_mapping_macros.forget();
+        reverse_mapping_layers.forget();
+        map_sources.forget();
+        sticky_usages.forget();
+        sticky_layer_resets.forget();
+        tap_hold_usages.forget();
+        register_ptrs.forget();
+    }
 
-    for (auto group_start = sources_list.begin(); group_start != sources_list.end();) {
+    for (auto group_start = sources_list.begin(); fits && (group_start != sources_list.end());) {
         uint64_t port_target = group_start->target;
         auto group_end = group_start;
         while ((group_end != sources_list.end()) && (group_end->target == port_target)) {
