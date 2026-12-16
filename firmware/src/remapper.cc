@@ -61,7 +61,24 @@ std::vector<reverse_mapping_t> reverse_mapping_macros;
 std::vector<reverse_mapping_t> reverse_mapping_layers;
 // All the targets' sources and outputs, so they're not a lot of small allocations.
 std::vector<map_source_t> map_sources;
-std::vector<out_usage_def_t> device_out_usages;  // made again when devices change
+
+// What update_their_descriptor_derivates() makes, all in one block until it runs again: at
+// the top of the scratch area (see scratch_keep()) so that it doesn't leave holes in the
+// heap, or if there's no room there, on the heap.
+template <typename T>
+struct kept_array_t {
+    T* data_ = NULL;
+    size_t size_ = 0;
+    T* begin() const { return data_; }
+    T* end() const { return data_ + size_; }
+    T* data() const { return data_; }
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    T& operator[](size_t i) const { return data_[i]; }
+};
+static uint8_t* kept_on_heap = NULL;
+
+kept_array_t<out_usage_def_t> device_out_usages;
 
 // Our own inputs (the usages in our input reports), packed and sorted by report ID and usage,
 // and the ones that aren't array ranges sorted by top-level collection and usage, for lookups.
@@ -102,10 +119,10 @@ struct report_inputs_t {
     uint16_t nrollovers;
 };
 // Made again when devices are plugged in or unplugged, sorted by interface and report ID.
-std::vector<report_inputs_t> report_inputs;
-std::vector<used_input_t> used_inputs;  // non-array ones first in each report
-std::vector<range_state_t> range_states;
-std::vector<usage_def_t> rollover_usages;  // usage_def_t because array ranges make up their own
+kept_array_t<report_inputs_t> report_inputs;
+kept_array_t<used_input_t> used_inputs;  // non-array ones first in each report
+kept_array_t<range_state_t> range_states;
+kept_array_t<usage_def_t> rollover_usages;  // usage_def_t because array ranges make up their own
 
 std::vector<sticky_usage_t> sticky_usages;
 std::vector<sticky_layer_reset_t> sticky_layer_resets;
@@ -243,7 +260,21 @@ std::unordered_map<uint64_t, int32_t*> midi_states;
 std::unordered_map<uint64_t, int32_t> accumulated;  // our_usage_key() -> relative movement, * 1000
 uint8_t layer_state_mask = 1;
 
-std::vector<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
+kept_array_t<int32_t*> relative_usages;  // device interfaces' states for relative inputs, zeroed every frame
+
+// The kept block is gone after this, see scratch_drop_kept().
+static void forget_kept_tables() {
+    device_out_usages = {};
+    report_inputs = {};
+    used_inputs = {};
+    range_states = {};
+    rollover_usages = {};
+    relative_usages = {};
+    if (kept_on_heap != NULL) {
+        ::operator delete(kept_on_heap);
+        kept_on_heap = NULL;
+    }
+}
 
 std::queue<uint16_t> macro_queue;  // indexes of the macros waiting to be played
 
@@ -1075,17 +1106,14 @@ void set_mapping_from_config() {
     std::vector<reverse_mapping_t>().swap(reverse_mapping_macros);
     std::vector<reverse_mapping_t>().swap(reverse_mapping_layers);
     std::vector<map_source_t>().swap(map_sources);
-    std::vector<out_usage_def_t>().swap(device_out_usages);
     used_state_slots = 0;
     free_state_slots.clear();
     input_lists.clear();
     ninput_refs = 0;
     midi_states.clear();
     // The device interfaces' states go too, update_their_descriptor_derivates() makes new ones.
-    std::vector<report_inputs_t>().swap(report_inputs);
-    std::vector<used_input_t>().swap(used_inputs);
-    std::vector<range_state_t>().swap(range_states);
-    std::vector<usage_def_t>().swap(rollover_usages);
+    forget_kept_tables();
+    scratch_drop_kept(NULL, NULL);
     register_ptrs.clear();
     memset(input_state, 0, sizeof(input_state));
     sticky_layer_resets.clear();
@@ -2921,15 +2949,22 @@ void update_their_descriptor_derivates() {
     std::sort(old_states.begin(), old_states.end());
     old_states.set_end(std::unique(old_states.begin(), old_states.end()));
 
+    // That was the last we needed of the old tables. old_states is the only scratch block
+    // now, it moves up to where they were.
+    old_states.drop_kept();
+    forget_kept_tables();
+
     // We get them all first and give them states later. Until then what's going to have
     // a state points at pending_state.
     scratch_list<pending_ref_t> refs;
 
-    relative_usages.clear();
-    std::vector<report_inputs_t>().swap(report_inputs);
-    std::vector<used_input_t>().swap(used_inputs);
-    std::vector<range_state_t>().swap(range_states);
-    std::vector<usage_def_t>().swap(rollover_usages);
+    // What we make and keep, see kept_array_t.
+    scratch_array<report_inputs_t> new_report_inputs;
+    scratch_array<used_input_t> new_used_inputs;
+    scratch_array<range_state_t> new_range_states;
+    scratch_array<usage_def_t> new_rollover_usages;
+    scratch_array<int32_t*> new_relative_usages;
+    scratch_array<out_usage_def_t> new_device_out_usages;
 
     // Which inputs (numbered in the order we go through them) get a scaled state and which
     // a raw one, and for array ranges whether any of their usages are used.
@@ -3124,8 +3159,8 @@ void update_their_descriptor_derivates() {
     };
     // Now we know the states, we can make the lists of what to read from each report:
     // once to count, once to fill them in.
-    auto make_report_inputs = [&](bool fill, size_t& nreports, size_t& nused, size_t& nranges, size_t& nrollovers) {
-        nreports = nused = nranges = nrollovers = 0;
+    auto make_report_inputs = [&](bool fill, size_t& nreports, size_t& nused, size_t& nranges, size_t& nrollovers, size_t& nrelative) {
+        nreports = nused = nranges = nrollovers = nrelative = 0;
         report_inputs_t* current = NULL;
         bool have_current = false;
         uint16_t current_interface = 0;
@@ -3145,14 +3180,14 @@ void update_their_descriptor_derivates() {
                         current_report_id = report_id;
                         nreports++;
                         if (fill) {
-                            report_inputs.push_back((report_inputs_t){
+                            new_report_inputs.push_back((report_inputs_t){
                                 .interface = interface,
                                 .report_id = report_id,
-                                .first_used = (uint16_t) used_inputs.size(),
-                                .first_range = (uint16_t) range_states.size(),
-                                .first_rollover = (uint16_t) rollover_usages.size(),
+                                .first_used = (uint16_t) new_used_inputs.size(),
+                                .first_range = (uint16_t) new_range_states.size(),
+                                .first_rollover = (uint16_t) new_rollover_usages.size(),
                             });
-                            current = &report_inputs.back();
+                            current = &new_report_inputs.back();
                         }
                     }
                     return current;
@@ -3163,6 +3198,9 @@ void update_their_descriptor_derivates() {
                 if (input.range == 0) {
                     if (want_state || want_raw) {
                         nused++;
+                        if (usage_def.is_relative && want_state) {
+                            nrelative++;  // at most
+                        }
                         if (fill) {
                             used_input_t used = {
                                 .usage = input.usage,
@@ -3173,10 +3211,10 @@ void update_their_descriptor_derivates() {
                                 .raw_state = want_raw ? find_state(interface, input.usage, true) : NULL,
                             };
                             if (usage_def.is_relative && (used.state != NULL)) {
-                                relative_usages.push_back(used.state);
+                                new_relative_usages.push_back(used.state);
                             }
                             report()->nused++;
-                            used_inputs.push_back(used);
+                            new_used_inputs.push_back(used);
                         } else {
                             report();
                         }
@@ -3185,7 +3223,7 @@ void update_their_descriptor_derivates() {
                         nrollovers++;
                         if (fill) {
                             report()->nrollovers++;
-                            rollover_usages.push_back(usage_def);
+                            new_rollover_usages.push_back(usage_def);
                         } else {
                             report();
                         }
@@ -3208,7 +3246,7 @@ void update_their_descriptor_derivates() {
                         nranges++;
                         if (fill) {
                             report()->nranges++;
-                            range_states.push_back({ .usage = usage, .state = input_state + key_slot_slot(ref->key_slot) });
+                            new_range_states.push_back({ .usage = usage, .state = input_state + key_slot_slot(ref->key_slot) });
                         } else {
                             report();
                         }
@@ -3217,7 +3255,7 @@ void update_their_descriptor_derivates() {
                         nused++;
                         if (fill) {
                             report()->nused++;
-                            used_inputs.push_back((used_input_t){
+                            new_used_inputs.push_back((used_input_t){
                                 .usage = input.usage,
                                 .offset = offset,
                                 .flags = USED_INPUT_ARRAY,
@@ -3230,7 +3268,7 @@ void update_their_descriptor_derivates() {
                         nrollovers++;
                         if (fill) {
                             report()->nrollovers++;
-                            rollover_usages.push_back((usage_def_t){
+                            new_rollover_usages.push_back((usage_def_t){
                                 .size = usage_def.size,
                                 .bitpos = usage_def.bitpos,
                                 .is_array = true,
@@ -3246,26 +3284,37 @@ void update_their_descriptor_derivates() {
             }
         }
     };
-    size_t nreports, nused, nranges, nrollovers;
-    make_report_inputs(false, nreports, nused, nranges, nrollovers);
-    report_inputs.reserve(nreports);  // exactly, current points into it
-    used_inputs.reserve(nused);
-    range_states.reserve(nranges);
-    rollover_usages.reserve(nrollovers);
-    make_report_inputs(true, nreports, nused, nranges, nrollovers);
-    for (auto& inputs : report_inputs) {
+    // Our own inputs keep their single state; they're added to refs below, and refs
+    // can only grow in place until the next scratch block.
+    size_t nown = 0;
+    for (auto& [key, list] : input_lists) {
+        if (is_own_input(key) && (list.count == 1)) {
+            nown++;
+        }
+    }
+    refs.reserve(refs.size() + nown);
+
+    size_t nreports, nused, nranges, nrollovers, nrelative;
+    make_report_inputs(false, nreports, nused, nranges, nrollovers, nrelative);
+    new_report_inputs.reserve(nreports);
+    new_used_inputs.reserve(nused);
+    new_range_states.reserve(nranges);
+    new_rollover_usages.reserve(nrollovers);
+    new_relative_usages.reserve(nrelative);
+    make_report_inputs(true, nreports, nused, nranges, nrollovers, nrelative);
+    for (auto& inputs : new_report_inputs) {
         // read_input_range() looks states up with a binary search, but a report can have
         // more than one array range (keys and consumer keys, say), in any order
-        std::sort(range_states.begin() + inputs.first_range, range_states.begin() + inputs.first_range + inputs.nranges, [](const range_state_t& a, const range_state_t& b) {
+        std::sort(new_range_states.begin() + inputs.first_range, new_range_states.begin() + inputs.first_range + inputs.nranges, [](const range_state_t& a, const range_state_t& b) {
             return a.usage < b.usage;
         });
         // Some keyboards have the same usage as both non-array and array inputs.
         // By reading the non-array ones first we get the right result regardless of which they actually use.
-        std::sort(used_inputs.begin() + inputs.first_used, used_inputs.begin() + inputs.first_used + inputs.nused, [](const used_input_t& a, const used_input_t& b) {
+        std::sort(new_used_inputs.begin() + inputs.first_used, new_used_inputs.begin() + inputs.first_used + inputs.nused, [](const used_input_t& a, const used_input_t& b) {
             return (a.flags & USED_INPUT_ARRAY) < (b.flags & USED_INPUT_ARRAY);
         });
     }
-    std::sort(report_inputs.begin(), report_inputs.end(), [](const report_inputs_t& a, const report_inputs_t& b) {
+    std::sort(new_report_inputs.begin(), new_report_inputs.end(), [](const report_inputs_t& a, const report_inputs_t& b) {
         return std::tie(a.interface, a.report_id) < std::tie(b.interface, b.report_id);
     });
 
@@ -3278,7 +3327,6 @@ void update_their_descriptor_derivates() {
         }
     }
 
-    // Our own inputs keep their single state.
     for (auto& [key, list] : input_lists) {
         if (is_own_input(key) && (list.count == 1)) {
             refs.push_back({ key_slot(0, input_refs[list.offset]), &list, 0, false, false });
@@ -3330,8 +3378,8 @@ void update_their_descriptor_derivates() {
         pending.list->count++;
     }
 
-    std::sort(relative_usages.begin(), relative_usages.end());
-    relative_usages.erase(std::unique(relative_usages.begin(), relative_usages.end()), relative_usages.end());
+    std::sort(new_relative_usages.begin(), new_relative_usages.end());
+    new_relative_usages.set_end(std::unique(new_relative_usages.begin(), new_relative_usages.end()));
 
     // What kind of inputs feed a list (refs is sorted by list).
     auto list_kind = [&refs](const input_list_t* list, bool& relative, bool& binary) {
@@ -3395,17 +3443,68 @@ void update_their_descriptor_derivates() {
     for (auto const& rev_map : reverse_mapping) {
         for_device_outputs(rev_map, [&ndevice_out_usages](const out_usage_def_t&) { ndevice_out_usages++; });
     }
-    std::vector<out_usage_def_t>().swap(device_out_usages);
-    device_out_usages.reserve(ndevice_out_usages);  // exactly, first_device_usage points into it
+    new_device_out_usages.reserve(ndevice_out_usages);
 
     for (auto& rev_map : reverse_mapping) {
         set_source_kinds(rev_map);
         if (is_ours(rev_map.target, rev_map.target_tlc, REGISTER_USAGE_PAGE)) {
             rev_map.default_value = register_default_value(rev_map);
         }
-        rev_map.first_device_usage = device_out_usages.data() + device_out_usages.size();
-        rev_map.to_devices = for_device_outputs(rev_map, [](const out_usage_def_t& out_usage) { device_out_usages.push_back(out_usage); });
-        rev_map.ndevice_usages = device_out_usages.data() + device_out_usages.size() - rev_map.first_device_usage;
+        rev_map.first_device_usage = new_device_out_usages.data() + new_device_out_usages.size();
+        rev_map.to_devices = for_device_outputs(rev_map, [&new_device_out_usages](const out_usage_def_t& out_usage) { new_device_out_usages.push_back(out_usage); });
+        rev_map.ndevice_usages = new_device_out_usages.data() + new_device_out_usages.size() - rev_map.first_device_usage;
+    }
+
+    // Now what we keep is all that's left in the scratch area. It goes to the top of it,
+    // or if there's no room, to one block on the heap.
+    old_states.release();
+    refs.release();
+    scratch_piece_t pieces[] = {
+        new_report_inputs.piece(),
+        new_used_inputs.piece(),
+        new_range_states.piece(),
+        new_rollover_usages.piece(),
+        new_relative_usages.piece(),
+        new_device_out_usages.piece(),
+    };
+    uint8_t* old_device_out_usages = (uint8_t*) new_device_out_usages.data();
+    bool in_scratch = scratch_keep(pieces, sizeof(pieces) / sizeof(pieces[0]));
+    if (!in_scratch) {
+        size_t total = 0;
+        for (auto const& piece : pieces) {
+            total += piece.size;
+        }
+        kept_on_heap = (uint8_t*) ::operator new(total);
+        uint8_t* dest = kept_on_heap;
+        for (auto& piece : pieces) {
+            if (piece.size > 0) {
+                memcpy(dest, piece.data, piece.size);
+                piece.data = dest;
+                dest += piece.size;
+            }
+        }
+    }
+    auto keep = [in_scratch](auto& kept, auto& made, const scratch_piece_t& piece) {
+        kept = { (std::remove_reference_t<decltype(*kept.data_)>*) piece.data, made.size() };
+        if (kept.size_ == 0) {
+            kept.data_ = NULL;
+        }
+        if (in_scratch) {
+            made.forget();
+        } else {
+            made.release();
+        }
+    };
+    keep(report_inputs, new_report_inputs, pieces[0]);
+    keep(used_inputs, new_used_inputs, pieces[1]);
+    keep(range_states, new_range_states, pieces[2]);
+    keep(rollover_usages, new_rollover_usages, pieces[3]);
+    keep(relative_usages, new_relative_usages, pieces[4]);
+    keep(device_out_usages, new_device_out_usages, pieces[5]);
+    for (auto& rev_map : reverse_mapping) {
+        if (rev_map.ndevice_usages > 0) {
+            rev_map.first_device_usage = device_out_usages.data() + (rev_map.first_device_usage - (out_usage_def_t*) old_device_out_usages);
+        }
     }
 
 }
