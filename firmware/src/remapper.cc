@@ -5,9 +5,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <tuple>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 #include "config.h"
 #include "crc.h"
@@ -62,8 +59,7 @@ arena_vector<reverse_mapping_t> reverse_mapping_layers;
 arena_vector<map_source_t> map_sources;
 
 // What update_their_descriptor_derivates() makes, all in one block until it runs again: at
-// the top of the scratch area (see scratch_keep()) so that it doesn't leave holes in the
-// heap, or if there's no room there, on the heap.
+// the top of the scratch area (see scratch_keep()).
 template <typename T>
 struct kept_array_t {
     T* data_ = NULL;
@@ -75,7 +71,6 @@ struct kept_array_t {
     bool empty() const { return size_ == 0; }
     T& operator[](size_t i) const { return data_[i]; }
 };
-static uint8_t* kept_on_heap = NULL;
 
 kept_array_t<out_usage_def_t> device_out_usages;
 
@@ -127,11 +122,22 @@ arena_vector<sticky_usage_t> sticky_usages;
 arena_vector<sticky_layer_reset_t> sticky_layer_resets;
 arena_vector<tap_hold_usage_t> tap_hold_usages;
 
-std::vector<usage_usage_def_t> our_array_range_usages;
+// Our descriptor's array ranges (keyboard keys, say). A custom descriptor's past this many are left out.
+#ifndef OUR_ARRAY_RANGES_MAX
+#define OUR_ARRAY_RANGES_MAX 16
+#endif
+fixed_stack<usage_usage_def_t, OUR_ARRAY_RANGES_MAX> our_array_range_usages;
 
 // The input reports of our descriptor. There are usually only a few, but
 // their report IDs can be anything from 1 to 255, so they're a short list
-// rather than arrays indexed by report ID.
+// rather than arrays indexed by report ID. A custom descriptor's reports past
+// these limits are left out.
+#ifndef OUR_REPORTS_MAX
+#define OUR_REPORTS_MAX 16
+#endif
+#ifndef OUR_REPORT_BYTES_MAX
+#define OUR_REPORT_BYTES_MAX 512  // all the reports' sizes added up
+#endif
 struct our_report_t {
     uint8_t id;
     uint16_t size;
@@ -142,7 +148,8 @@ struct our_report_t {
     uint8_t* relative_mask() const { return buffer + 2 * size; }
     uint8_t* absolute_mask() const { return buffer + 3 * size; }
 };
-std::vector<our_report_t> our_reports;
+fixed_stack<our_report_t, OUR_REPORTS_MAX> our_reports;
+static uint8_t our_report_buffers[4 * OUR_REPORT_BYTES_MAX];
 
 static our_report_t* find_our_report(uint8_t report_id) {
     for (auto& report : our_reports) {
@@ -312,10 +319,6 @@ static void forget_kept_tables() {
     rollover_usages = {};
     relative_usages = {};
     midi_states = {};
-    if (kept_on_heap != NULL) {
-        ::operator delete(kept_on_heap);
-        kept_on_heap = NULL;
-    }
 }
 
 // Indexes of the macros waiting to be played. A macro that's triggered when it's full doesn't play.
@@ -1115,7 +1118,7 @@ static void enter_macro_step() {
 // A macro doesn't do anything if it would never end, because it references itself,
 // directly or through other macros, or if one of its steps references more than one
 // macro. Neither does one that references a macro like that.
-static void validate_macro(uint16_t idx, std::vector<uint8_t>& state) {
+static void validate_macro(uint16_t idx, uint8_t* state) {
     const uint8_t CHECKING = 1;
     const uint8_t CHECKED = 2;
     macro_t& macro = macros[idx];
@@ -1151,7 +1154,8 @@ static void validate_macro(uint16_t idx, std::vector<uint8_t>& state) {
 }
 
 static void validate_macros() {
-    std::vector<uint8_t> state(macros.size(), 0);
+    static uint8_t state[MAX_MACROS];
+    memset(state, 0, sizeof(state));
     for (uint16_t i = 0; i < macros.size(); i++) {
         if (state[i] == 0) {
             validate_macro(i, state);
@@ -1206,6 +1210,7 @@ static inline uint64_t target_key(uint8_t tlc, uint16_t port, uint32_t usage) {
 int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run);
 
 void set_mapping_from_config() {
+    scratch_reset_high_water();
     // All the sources, grouped by target further down. With a lot of mappings this is
     // big, so it only has what we can't get from the mapping later.
     const uint16_t PASSTHROUGH = 0xFFFF;         // not a mapping, reads passthrough_source()
@@ -1219,8 +1224,13 @@ void set_mapping_from_config() {
         bool value_x1000 : 1;
     };
     scratch_list<pending_source_t> sources_list;
-    std::unordered_map<uint64_t, uint8_t> sticky_usage_map;  // trigger (derived, port, usage) -> layer mask
-    std::unordered_set<uint64_t> tap_hold_usage_set;
+    // trigger (tlc, derived, port, usage) and layer mask, sorted and merged further down
+    struct sticky_key_t {
+        uint64_t key;
+        uint8_t layer_mask;
+    };
+    scratch_list<sticky_key_t> sticky_keys;
+    scratch_list<uint64_t> tap_hold_keys;  // tlc, port, usage
     scratch_list<uint64_t> mapped_on_layers;  // tlc << 40 | usage << 8 | layer mask
     auto add_mapped_on_layers = [&mapped_on_layers](uint8_t tlc, uint32_t usage, uint8_t layers) {
         mapped_on_layers.push_back(((uint64_t) tlc << 40) | ((uint64_t) usage << 8) | layers);
@@ -1293,6 +1303,9 @@ void set_mapping_from_config() {
     bool fits = input_lists.reserve(derived_arena, std::min<size_t>(nlists, UINT16_MAX)) &&
                 register_ptrs.reserve(derived_arena, config_mappings.size()) &&
                 sticky_layer_resets.reserve(derived_arena, nspecial_mappings);
+    // Before mapped_on_layers starts growing.
+    sticky_keys.reserve(nspecial_mappings);
+    tap_hold_keys.reserve(nspecial_mappings);
 
     for (size_t i = 0; i < config_mappings.size(); i++) {
         auto const& mapping = config_mappings[i];
@@ -1356,7 +1369,7 @@ void set_mapping_from_config() {
             });
 
             if (sticky) {
-                sticky_usage_map[((uint64_t) source_tlc << 56) | ((uint64_t) trigger << 48) | ((uint64_t) source_port << 32) | mapping.source_usage] |= layer_mask;
+                sticky_keys.push_back({ ((uint64_t) source_tlc << 56) | ((uint64_t) trigger << 48) | ((uint64_t) source_port << 32) | mapping.source_usage, layer_mask });
                 if (is_ours(mapping.target_usage, target_tlc, LAYERS_USAGE_PAGE)) {
                     sticky_layer_resets.push_back((sticky_layer_reset_t){
                         .trigger = trigger_input,
@@ -1367,7 +1380,7 @@ void set_mapping_from_config() {
                 }
             }
             if (trigger != INPUT) {
-                tap_hold_usage_set.insert(((uint64_t) source_tlc << 48) | ((uint64_t) source_port << 32) | mapping.source_usage);
+                tap_hold_keys.push_back(((uint64_t) source_tlc << 48) | ((uint64_t) source_port << 32) | mapping.source_usage);
             }
 
             uint16_t number = mapping.source_usage & 0xFFFF;
@@ -1422,11 +1435,26 @@ void set_mapping_from_config() {
     }
     my_mutex_exit(MutexId::MACROS);
 
-    fits = fits &&
-           sticky_usages.reserve(derived_arena, sticky_usage_map.size()) &&
-           tap_hold_usages.reserve(derived_arena, tap_hold_usage_set.size());
+    std::sort(sticky_keys.begin(), sticky_keys.end(), [](const sticky_key_t& a, const sticky_key_t& b) { return a.key < b.key; });
+    if (!sticky_keys.empty()) {
+        auto last = sticky_keys.begin();
+        for (auto it = last + 1; it != sticky_keys.end(); it++) {
+            if (it->key == last->key) {
+                last->layer_mask |= it->layer_mask;
+            } else {
+                *++last = *it;
+            }
+        }
+        sticky_keys.set_end(last + 1);
+    }
+    std::sort(tap_hold_keys.begin(), tap_hold_keys.end());
+    tap_hold_keys.set_end(std::unique(tap_hold_keys.begin(), tap_hold_keys.end()));
 
-    for (auto const& [key, layer_mask] : sticky_usage_map) {
+    fits = fits &&
+           sticky_usages.reserve(derived_arena, sticky_keys.size()) &&
+           tap_hold_usages.reserve(derived_arena, tap_hold_keys.size());
+
+    for (auto const& [key, layer_mask] : sticky_keys) {
         uint32_t usage = key & 0xFFFFFFFF;
         uint16_t port = (key >> 32) & 0xFFFF;
         Derived trigger = (Derived) ((key >> 48) & 0xFF);
@@ -1438,7 +1466,7 @@ void set_mapping_from_config() {
         });
     }
 
-    for (auto const key : tap_hold_usage_set) {
+    for (auto const key : tap_hold_keys) {
         uint32_t usage = key & 0xFFFFFFFF;
         uint16_t port = (key >> 32) & 0xFFFF;
         uint8_t tlc = key >> 48;
@@ -1532,9 +1560,10 @@ void set_mapping_from_config() {
         }
     }
 
+    bool scratch_failed = sources_list.failed() || mapped_on_layers.failed() || tap_hold_keys.failed() || sticky_keys.failed();
     mapped_on_layers.release();
-    tap_hold_usage_set.clear();
-    sticky_usage_map.clear();
+    tap_hold_keys.release();
+    sticky_keys.release();
     if (passthrough_dropped > 0) {
         printf("Unmapped passthrough: %u inputs over the limit (%u) left out.\n", (unsigned) passthrough_dropped, OUR_PASSTHROUGH_MAX);
     }
@@ -1586,8 +1615,9 @@ void set_mapping_from_config() {
            reverse_mapping.reserve(derived_arena, n_others) &&
            passthroughs.reserve(derived_arena, n_passthroughs) &&
            map_sources.reserve(derived_arena, sources_list.size() - n_passthroughs);  // exactly, first_source points into it
+    fits = fits && !scratch_failed;
     if (!fits) {
-        // Can't happen within the limits, see DERIVED_BYTES.
+        // Can't happen within the limits, see DERIVED_BYTES (and the scratch area's size).
         printf("The tables made from the config don't fit, nothing is mapped.\n");
         reverse_mapping.forget();
         passthroughs.forget();
@@ -1736,6 +1766,7 @@ void set_mapping_from_config() {
     }
 
     sources_list.release();
+    printf("Config tables: %u of %u bytes; this rebuild used up to %u of the scratch area's %u bytes.\n", (unsigned) derived_arena.bytes_used(), (unsigned) sizeof(derived_buffer), (unsigned) scratch_high_water(), (unsigned) scratch_size());
 
     set_gpio_inout_masks(gpio_in_mask_, gpio_out_mask_);
     update_their_descriptor_derivates();
@@ -3060,7 +3091,8 @@ struct tlc_range_t {
 };
 
 // Sorts the ranges and joins the ones that overlap or are next to each other.
-static void rlencode(scratch_list<tlc_range_t>& ranges, std::vector<usage_rle_t>& output) {
+// Only the first ones that fit in output are kept.
+static void rlencode(scratch_list<tlc_range_t>& ranges, usage_rle_list_t& output) {
     std::sort(ranges.begin(), ranges.end(), [](const tlc_range_t& a, const tlc_range_t& b) {
         return std::tie(a.tlc, a.usage_minimum, a.usage_maximum) < std::tie(b.tlc, b.usage_minimum, b.usage_maximum);
     });
@@ -3173,6 +3205,7 @@ static int32_t pending_state[1];
 // and adds it to the lists of everything that reads it. Called when devices are
 // plugged in or unplugged and when the config changes.
 void update_their_descriptor_derivates() {
+    scratch_reset_high_water();
     update_their_usages_rle();
 
     // That a list reads an input of a device interface.
@@ -3189,27 +3222,42 @@ void update_their_descriptor_derivates() {
     static_assert(DEVICE_INPUTS_MAX <= INT16_MAX);
 
     // Inputs that are still used keep their states (and values), the rest are freed.
-    scratch_list<uint64_t> old_states;  // key_slot()
-    auto add_old_state = [&old_states](uint64_t key, const int32_t* state) {
-        old_states.push_back(key_slot(key, state - input_state));
+    auto for_old_states = [](auto&& fn) {
+        for (auto const& inputs : report_inputs) {
+            for (uint16_t u = inputs.first_used; u < inputs.first_used + inputs.nused; u++) {
+                auto const& used = used_inputs[u];
+                if (used.state != NULL) {
+                    fn(interface_state_key(inputs.interface, used.usage, false), used.state);
+                }
+                if (used.raw_state != NULL) {
+                    fn(interface_state_key(inputs.interface, used.usage, true), used.raw_state);
+                }
+            }
+            for (uint16_t r = inputs.first_range; r < inputs.first_range + inputs.nranges; r++) {
+                fn(interface_state_key(inputs.interface, range_states[r].usage, false), range_states[r].state);
+            }
+        }
+        for (auto const& [key, state] : midi_states) {
+            fn(key, state);
+        }
     };
+    scratch_list<uint64_t> old_states;  // key_slot()
     old_states.reserve(used_state_slots - nfree_state_slots);
-    for (auto const& inputs : report_inputs) {
-        for (uint16_t u = inputs.first_used; u < inputs.first_used + inputs.nused; u++) {
-            auto const& used = used_inputs[u];
-            if (used.state != NULL) {
-                add_old_state(interface_state_key(inputs.interface, used.usage, false), used.state);
+    for_old_states([&old_states](uint64_t key, const int32_t* state) {
+        old_states.push_back(key_slot(key, state - input_state));
+    });
+    if (old_states.failed()) {
+        // No room to keep them: they're all freed, and the inputs start again from their neutral values.
+        static uint32_t freed_bits[(MAX_INPUT_STATES + 31) / 32];
+        memset(freed_bits, 0, sizeof(freed_bits));
+        for_old_states([](uint64_t key, const int32_t* state) {
+            uint16_t slot = state - input_state;
+            if (!(freed_bits[slot / 32] & (1u << (slot % 32)))) {
+                freed_bits[slot / 32] |= 1u << (slot % 32);
+                free_state_slot(input_state + slot);
             }
-            if (used.raw_state != NULL) {
-                add_old_state(interface_state_key(inputs.interface, used.usage, true), used.raw_state);
-            }
-        }
-        for (uint16_t r = inputs.first_range; r < inputs.first_range + inputs.nranges; r++) {
-            add_old_state(interface_state_key(inputs.interface, range_states[r].usage, false), range_states[r].state);
-        }
-    }
-    for (auto const& [key, state] : midi_states) {
-        add_old_state(key, state);
+        });
+        old_states.release();
     }
     std::sort(old_states.begin(), old_states.end());
     old_states.set_end(std::unique(old_states.begin(), old_states.end()));
@@ -3222,6 +3270,8 @@ void update_their_descriptor_derivates() {
     // We get them all first and give them states later. Until then what's going to have
     // a state points at pending_state.
     scratch_list<pending_ref_t> refs;
+    // If we run out of room, no device inputs are read at all, rather than some of them.
+    bool device_inputs_fit = true;
 
     // What we make and keep, see kept_array_t.
     scratch_array<report_inputs_t> new_report_inputs;
@@ -3244,15 +3294,35 @@ void update_their_descriptor_derivates() {
 
     // The port paths that lists take device inputs from. A device's inputs go to the lists
     // whose port path matches the device's (see port_path_matches()).
-    std::vector<uint16_t> list_ports;
+    size_t nlists = 0;
+    size_t nown = 0;  // our own inputs' lists that keep their single state, see below
+    for (auto const& [key, list] : input_lists) {
+        nlists++;
+        if (is_own_input(key) && (list.count == 1)) {
+            nown++;
+        }
+    }
+    scratch_array<uint16_t> list_ports;
+    scratch_array<uint16_t> ports;  // the ones that match the current device
+    scratch_array<input_list_t*> scaled_lists;
+    scratch_array<input_list_t*> raw_lists;
+    device_inputs_fit = list_ports.reserve(nlists);
     for (auto const& [key, list] : input_lists) {
         if (!is_own_input(key) && !key_passthrough(key)) {
             list_ports.push_back(key_port(key));
         }
     }
     std::sort(list_ports.begin(), list_ports.end());
-    list_ports.erase(std::unique(list_ports.begin(), list_ports.end()), list_ports.end());
-    std::vector<uint16_t> ports;  // the ones that match the current device
+    list_ports.set_end(std::unique(list_ports.begin(), list_ports.end()));
+    // find_lists() gives at most two scaled and two raw lists for each port (any collection
+    // and the input's), and a passthrough one; for array ranges they go in one.
+    size_t nports = list_ports.size();
+    device_inputs_fit = device_inputs_fit && ports.reserve(nports) &&
+                        scaled_lists.reserve(4 * nports + 1) && raw_lists.reserve(2 * nports);
+    // Room for our own inputs' refs, whatever happens to the devices'.
+    if (!refs.reserve(nown)) {
+        log_message(LogType::GENERAL, "Out of room for our own inputs.");
+    }
     auto find_ports = [&](uint16_t device_port) {
         ports.clear();
         for (uint16_t port : list_ports) {
@@ -3266,8 +3336,6 @@ void update_their_descriptor_derivates() {
     for (auto const& [key, list] : input_lists) {
         list_tlcs |= (uint64_t) 1 << key_tlc(key);
     }
-    std::vector<input_list_t*> scaled_lists;
-    std::vector<input_list_t*> raw_lists;
     auto find_lists = [&](uint32_t usage, uint8_t tlc, bool passthrough) {
         scaled_lists.clear();
         raw_lists.clear();
@@ -3322,7 +3390,7 @@ void update_their_descriptor_derivates() {
                 usage_def.state = (any_scaled || (any_raw && !separate_raw)) ? pending_state : NULL;
                 usage_def.raw_state = (any_raw && separate_raw) ? pending_state : NULL;
 
-                auto add_refs = [&](const std::vector<input_list_t*>& lists, bool raw, int16_t neutral) {
+                auto add_refs = [&](scratch_array<input_list_t*>& lists, bool raw, int16_t neutral) {
                     uint64_t key = key_slot(interface_state_key(interface, usage, raw), NO_SLOT);
                     for (input_list_t* list : lists) {
                         refs.push_back({ key, list, neutral, usage_def.is_relative, binary });
@@ -3341,7 +3409,9 @@ void update_their_descriptor_derivates() {
                 bool any_used = false;
                 for (uint32_t actual_usage = usage; actual_usage <= usage_def.usage_maximum; actual_usage++) {
                     find_lists(actual_usage, usage_def.tlc, passthrough_compatible(actual_usage, usage_def.tlc));
-                    scaled_lists.insert(scaled_lists.end(), raw_lists.begin(), raw_lists.end());
+                    for (input_list_t* list : raw_lists) {
+                        scaled_lists.push_back(list);
+                    }
                     if (!scaled_lists.empty()) {
                         any_used = true;
                     }
@@ -3371,48 +3441,31 @@ void update_their_descriptor_derivates() {
         }
     }
 
-    // Both are sorted by key. First the inputs that had a state before get the same one
-    // and the states that nothing needs any more are freed, then the new inputs get theirs.
+    // Our own inputs' refs are added further down, and refs can only grow in place until
+    // the next scratch block.
+    refs.reserve(refs.size() + nown);
+    list_ports.release();
+    ports.release();
+    scaled_lists.release();
+    raw_lists.release();
+    // No device inputs at all, only our own.
+    auto give_up_device_inputs = [&]() {
+        if (device_inputs_fit) {
+            log_message(LogType::GENERAL, "Out of room for the devices' inputs, none are read.");
+        }
+        device_inputs_fit = false;
+        refs.clear();
+        memset(want_state_bits, 0, sizeof(want_state_bits));
+        memset(want_raw_bits, 0, sizeof(want_raw_bits));
+    };
+    if (!device_inputs_fit || refs.failed()) {
+        give_up_device_inputs();
+    }
     std::sort(refs.begin(), refs.end(), [](const pending_ref_t& a, const pending_ref_t& b) {
         return a.key_slot < b.key_slot;
     });
-    auto ref = refs.begin();
-    for (uint64_t old_state : old_states) {
-        while ((ref != refs.end()) && (key_slot_key(ref->key_slot) < key_slot_key(old_state))) {
-            ref++;
-        }
-        bool used = false;
-        for (; (ref != refs.end()) && (key_slot_key(ref->key_slot) == key_slot_key(old_state)); ref++) {
-            ref->key_slot = old_state;
-            used = true;
-        }
-        if (!used) {
-            free_state_slot(input_state + key_slot_slot(old_state));
-        }
-    }
-    old_states.release();
-    for (ref = refs.begin(); ref != refs.end(); ref++) {
-        if (key_slot_slot(ref->key_slot) != NO_SLOT) {
-            continue;
-        }
-        uint64_t key = key_slot_key(ref->key_slot);
-        if ((ref != refs.begin()) && (key_slot_key((ref - 1)->key_slot) == key)) {
-            ref->key_slot = (ref - 1)->key_slot;
-            continue;
-        }
-        int32_t* state = alloc_state_slot();
-        if (state != NULL) {
-            *state = ref->neutral_value();
-            *(state + PREV_STATE_OFFSET) = ref->neutral_value();
-            ref->key_slot = key_slot(key, state - input_state);
-        }
-    }
-    // the ones we didn't have a state for
-    refs.set_end(std::remove_if(refs.begin(), refs.end(), [](const pending_ref_t& ref) {
-        return key_slot_slot(ref.key_slot) == NO_SLOT;
-    }));
 
-    // Now we can fill in what was pending.
+    // Once they have states, we can fill in what was pending.
     auto find_state = [&refs](uint16_t interface, uint32_t usage, bool raw) -> int32_t* {
         uint64_t key = interface_state_key(interface, usage, raw);
         auto search = std::lower_bound(refs.begin(), refs.end(), key, [](const pending_ref_t& ref, uint64_t key) {
@@ -3423,8 +3476,8 @@ void update_their_descriptor_derivates() {
         }
         return input_state + key_slot_slot(search->key_slot);
     };
-    // Now we know the states, we can make the lists of what to read from each report:
-    // once to count, once to fill them in.
+    // The lists of what to read from each report: once to count, before the inputs have
+    // states, and once to fill them in, after.
     auto make_report_inputs = [&](bool fill, size_t& nreports, size_t& nused, size_t& nranges, size_t& nrollovers, size_t& nrelative) {
         nreports = nused = nranges = nrollovers = nrelative = 0;
         report_inputs_t* current = NULL;
@@ -3550,24 +3603,81 @@ void update_their_descriptor_derivates() {
             }
         }
     };
-    // Our own inputs keep their single state; they're added to refs below, and refs
-    // can only grow in place until the next scratch block.
-    size_t nown = 0;
-    for (auto& [key, list] : input_lists) {
-        if (is_own_input(key) && (list.count == 1)) {
-            nown++;
+
+    auto is_midi_key = [](uint64_t key) {
+        uint16_t interface = key >> 33;  // see interface_state_key()
+        return (interface != OUR_OUT_INTERFACE) && (interface == midi_interface(interface >> 8));
+    };
+    // Room for what we make, before anything gets a state, so that if there isn't
+    // enough, no state has to be taken back.
+    size_t nreports, nused, nranges, nrollovers, nrelative;
+    bool tables_fit = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        make_report_inputs(false, nreports, nused, nranges, nrollovers, nrelative);
+        size_t nmidi_states = 0;  // at most
+        for (auto const& ref : refs) {
+            nmidi_states += is_midi_key(key_slot_key(ref.key_slot));
+        }
+        tables_fit = new_report_inputs.reserve(nreports) &&
+                     new_used_inputs.reserve(nused) &&
+                     new_range_states.reserve(nranges) &&
+                     new_rollover_usages.reserve(nrollovers) &&
+                     new_relative_usages.reserve(nrelative) &&
+                     new_midi_states.reserve(nmidi_states);
+        if (tables_fit) {
+            break;
+        }
+        new_midi_states.release();
+        new_relative_usages.release();
+        new_rollover_usages.release();
+        new_range_states.release();
+        new_used_inputs.release();
+        new_report_inputs.release();
+        // Without the device inputs, there's only what reads rollover.
+        give_up_device_inputs();
+    }
+
+    // Both are sorted by key. First the inputs that had a state before get the same one
+    // and the states that nothing needs any more are freed, then the new inputs get theirs.
+    auto ref = refs.begin();
+    for (uint64_t old_state : old_states) {
+        while ((ref != refs.end()) && (key_slot_key(ref->key_slot) < key_slot_key(old_state))) {
+            ref++;
+        }
+        bool used = false;
+        for (; (ref != refs.end()) && (key_slot_key(ref->key_slot) == key_slot_key(old_state)); ref++) {
+            ref->key_slot = old_state;
+            used = true;
+        }
+        if (!used) {
+            free_state_slot(input_state + key_slot_slot(old_state));
         }
     }
-    refs.reserve(refs.size() + nown);
+    old_states.release();
+    for (ref = refs.begin(); ref != refs.end(); ref++) {
+        if (key_slot_slot(ref->key_slot) != NO_SLOT) {
+            continue;
+        }
+        uint64_t key = key_slot_key(ref->key_slot);
+        if ((ref != refs.begin()) && (key_slot_key((ref - 1)->key_slot) == key)) {
+            ref->key_slot = (ref - 1)->key_slot;
+            continue;
+        }
+        int32_t* state = alloc_state_slot();
+        if (state != NULL) {
+            *state = ref->neutral_value();
+            *(state + PREV_STATE_OFFSET) = ref->neutral_value();
+            ref->key_slot = key_slot(key, state - input_state);
+        }
+    }
+    // the ones we didn't have a state for
+    refs.set_end(std::remove_if(refs.begin(), refs.end(), [](const pending_ref_t& ref) {
+        return key_slot_slot(ref.key_slot) == NO_SLOT;
+    }));
 
-    size_t nreports, nused, nranges, nrollovers, nrelative;
-    make_report_inputs(false, nreports, nused, nranges, nrollovers, nrelative);
-    new_report_inputs.reserve(nreports);
-    new_used_inputs.reserve(nused);
-    new_range_states.reserve(nranges);
-    new_rollover_usages.reserve(nrollovers);
-    new_relative_usages.reserve(nrelative);
-    make_report_inputs(true, nreports, nused, nranges, nrollovers, nrelative);
+    if (tables_fit) {
+        make_report_inputs(true, nreports, nused, nranges, nrollovers, nrelative);
+    }
     for (auto& inputs : new_report_inputs) {
         // read_input_range() looks states up with a binary search, but a report can have
         // more than one array range (keys and consumer keys, say), in any order
@@ -3584,15 +3694,6 @@ void update_their_descriptor_derivates() {
         return std::tie(a.interface, a.report_id) < std::tie(b.interface, b.report_id);
     });
 
-    auto is_midi_key = [](uint64_t key) {
-        uint16_t interface = key >> 33;  // see interface_state_key()
-        return (interface != OUR_OUT_INTERFACE) && (interface == midi_interface(interface >> 8));
-    };
-    size_t nmidi_states = 0;
-    for (auto const& ref : refs) {
-        nmidi_states += is_midi_key(key_slot_key(ref.key_slot));
-    }
-    new_midi_states.reserve(nmidi_states);
     for (auto const& ref : refs) {
         uint64_t key = key_slot_key(ref.key_slot);
         if (is_midi_key(key)) {
@@ -3732,7 +3833,9 @@ void update_their_descriptor_derivates() {
     for (auto const& passthrough : passthroughs) {
         for_device_outputs(passthrough_rev_map(passthrough), [&ndevice_out_usages](const out_usage_def_t&) { ndevice_out_usages++; });
     }
-    new_device_out_usages.reserve(ndevice_out_usages);
+    if (!new_device_out_usages.reserve(ndevice_out_usages)) {
+        log_message(LogType::GENERAL, "Out of room for the devices' outputs, none are written.");
+    }
 
     for (auto& rev_map : reverse_mapping) {
         set_source_kinds(rev_map);
@@ -3760,8 +3863,7 @@ void update_their_descriptor_derivates() {
         passthrough.ndevice_usages = new_device_out_usages.size() - passthrough.first_device_usage;
     }
 
-    // Now what we keep is all that's left in the scratch area. It goes to the top of it,
-    // or if there's no room, to one block on the heap.
+    // Now what we keep is all that's left in the scratch area. It goes to the top of it.
     old_states.release();
     refs.release();
     scratch_piece_t pieces[] = {
@@ -3774,28 +3876,35 @@ void update_their_descriptor_derivates() {
         new_midi_states.piece(),
     };
     uint8_t* old_device_out_usages = (uint8_t*) new_device_out_usages.data();
-    bool in_scratch = scratch_keep(pieces, sizeof(pieces) / sizeof(pieces[0]));
-    if (!in_scratch) {
-        size_t total = 0;
-        for (auto const& piece : pieces) {
-            total += piece.size;
+    bool kept_them = scratch_keep(pieces, sizeof(pieces) / sizeof(pieces[0]));
+    if (!kept_them) {
+        // Can't happen, they're all in the scratch area already. But if it did, the devices'
+        // inputs and outputs are left out (and the states they have stay taken until
+        // the config changes).
+        printf("Couldn't keep the devices' tables.\n");
+        for (auto& rev_map : reverse_mapping) {
+            rev_map.ndevice_usages = 0;
         }
-        kept_on_heap = (uint8_t*) ::operator new(total);
-        uint8_t* dest = kept_on_heap;
+        for (auto& passthrough : passthroughs) {
+            passthrough.ndevice_usages = 0;
+        }
         for (auto& piece : pieces) {
-            if (piece.size > 0) {
-                memcpy(dest, piece.data, piece.size);
-                piece.data = dest;
-                dest += piece.size;
-            }
+            piece = {};
         }
+        new_report_inputs.clear();
+        new_used_inputs.clear();
+        new_range_states.clear();
+        new_rollover_usages.clear();
+        new_relative_usages.clear();
+        new_device_out_usages.clear();
+        new_midi_states.clear();
     }
-    auto keep = [in_scratch](auto& kept, auto& made, const scratch_piece_t& piece) {
+    auto keep = [kept_them](auto& kept, auto& made, const scratch_piece_t& piece) {
         kept = { (std::remove_reference_t<decltype(*kept.data_)>*) piece.data, made.size() };
         if (kept.size_ == 0) {
             kept.data_ = NULL;
         }
-        if (in_scratch) {
+        if (kept_them) {
             made.forget();
         } else {
             made.release();
@@ -3809,6 +3918,11 @@ void update_their_descriptor_derivates() {
     keep(device_out_usages, new_device_out_usages, pieces[5]);
     keep(midi_states, new_midi_states, pieces[6]);
     device_outputs_moved = false;
+    size_t kept_bytes = 0;
+    for (auto const& piece : pieces) {
+        kept_bytes += piece.size;
+    }
+    printf("Devices' tables: %u bytes; this rebuild used up to %u of the scratch area's %u bytes.\n", (unsigned) kept_bytes, (unsigned) scratch_high_water(), (unsigned) scratch_size());
     for (auto& rev_map : reverse_mapping) {
         if (rev_map.ndevice_usages > 0) {
             rev_map.first_device_usage = device_out_usages.data() + (rev_map.first_device_usage - (out_usage_def_t*) old_device_out_usages);
@@ -3828,10 +3942,7 @@ void parse_our_descriptor() {
     our_array_range_usages.clear();
     have_dpad = false;
 
-    for (auto const& our_report : our_reports) {
-        delete[] our_report.buffer;
-    }
-    std::vector<our_report_t>().swap(our_reports);
+    our_reports.clear();
 
     // In the boot protocol, the reports are the boot keyboard's or the boot mouse's.
     const uint8_t* descriptor = our_descriptor->descriptor;
@@ -3854,20 +3965,30 @@ void parse_our_descriptor() {
         return (a.report_id != b.report_id) ? (a.report_id < b.report_id) : (a.usage < b.usage);
     });
 
+    uint16_t report_bytes = 0;
+    uint16_t reports_dropped = 0;
     for (uint16_t i = 0; i < nparsed_reports; i++) {
         if (parsed_reports[i].type != ReportType::INPUT) {
             continue;
         }
         uint16_t size = parsed_reports[i].bits / 8;
+        if ((our_reports.size() == OUR_REPORTS_MAX) || (size > OUR_REPORT_BYTES_MAX - report_bytes)) {
+            reports_dropped++;
+            continue;
+        }
         our_report_t our_report = {
             .id = parsed_reports[i].report_id,
             .size = size,
-            .buffer = new uint8_t[4 * size],
+            .buffer = our_report_buffers + 4 * report_bytes,
         };
+        report_bytes += size;
         memset(our_report.buffer, 0, 4 * size);
         our_reports.push_back(our_report);
     }
     my_mutex_exit(MutexId::THEIR_USAGES);
+    if (reports_dropped > 0) {
+        log_message(LogType::GENERAL, "Too many reports, %u of our descriptor's ignored", reports_dropped);
+    }
     if ((our_usages.dropped > 0) || (our_out_usages.dropped > 0)) {
         log_message(LogType::GENERAL, "Too many inputs, %lu of our descriptor's ignored", (unsigned long) (our_usages.dropped + our_out_usages.dropped));
     }
@@ -3875,6 +3996,7 @@ void parse_our_descriptor() {
     std::sort(our_reports.begin(), our_reports.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
 
     scratch_list<tlc_range_t> our_usage_ranges;
+    uint16_t ranges_dropped = 0;
     for (uint16_t i = 0; i < nour_inputs; i++) {
         uint32_t usage = our_inputs[i].usage;
         usage_def_t usage_def = unpack_input(our_inputs[i]);
@@ -3898,10 +4020,13 @@ void parse_our_descriptor() {
                     put_bits(our_report->absolute_mask(), our_report->size, usage_def.bitpos, usage_def.size, 0xFFFFFFFF);
                 }
             } else {  // array range
-                our_array_range_usages.push_back((usage_usage_def_t){
-                    .usage = usage,
-                    .usage_def = usage_def,
-                });
+                if (!our_array_range_usages.push_back((usage_usage_def_t){
+                        .usage = usage,
+                        .usage_def = usage_def,
+                    })) {
+                    ranges_dropped++;
+                    continue;
+                }
                 our_tlcs |= (uint64_t) 1 << usage_def.tlc;
                 our_usage_ranges.push_back({ usage, usage_def.usage_maximum, usage_def.tlc });
                 if (our_report != nullptr) {
@@ -3912,6 +4037,9 @@ void parse_our_descriptor() {
     }
 
     rlencode(our_usage_ranges, our_usages_rle);
+    if (ranges_dropped > 0) {
+        log_message(LogType::GENERAL, "Too many array ranges, %u of our descriptor's ignored", ranges_dropped);
+    }
 
     for (uint16_t i = 0; i < nour_inputs; i++) {
         if (our_inputs[i].range == 0) {

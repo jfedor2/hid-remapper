@@ -1,19 +1,18 @@
 #ifndef _GLOBALS_H_
 #define _GLOBALS_H_
 
-#include <unordered_map>
-#include <vector>
-
 #include "config_store.h"
+#include "fixed_containers.h"
 #include "our_descriptor.h"
 #include "types.h"
 
-
-
-
-
-extern std::vector<usage_rle_t> our_usages_rle;
-extern std::vector<usage_rle_t> their_usages_rle;
+// The usage lists the config tool gets in DeviceInfo. That message only has room for
+// this many ranges in both lists together (see DEVICE_INFO_MAX_SIZE), so the rest
+// aren't kept.
+#define USAGE_RLE_MAX 185
+typedef fixed_stack<usage_rle_t, USAGE_RLE_MAX> usage_rle_list_t;
+extern usage_rle_list_t our_usages_rle;
+extern usage_rle_list_t their_usages_rle;
 
 extern volatile bool their_descriptor_updated;
 extern volatile bool suspended;

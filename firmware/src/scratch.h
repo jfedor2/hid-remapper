@@ -8,20 +8,19 @@
 #include <new>
 #include <type_traits>
 
-// Lists that only exist while we're rebuilding our tables. On the Pico variants they
-// live in the unclaimed RAM above the heap (see scratch_pico.cc), so they don't leave
-// holes between the things that stay. Elsewhere, or if there's no room, they're
-// on the heap.
+// Lists that only exist while we're rebuilding our tables, in the scratch area (see
+// scratch.cc): on the Pico variants the RAM that's left above the heap, elsewhere a
+// static buffer. Nothing goes on the heap. If there's no room, a list stops growing and
+// says so (failed()), and the rebuild leaves out what doesn't fit.
 //
-// What a rebuild makes and keeps until the next one can stay at the top of that
-// area too, in one block (the kept block).
+// What a rebuild makes and keeps until the next one stays at the top of that area,
+// in one block (the kept block).
 
 struct scratch_piece_t {
     uint8_t* data;
     size_t size;  // a multiple of 8
 };
 
-#if PICO_ON_DEVICE
 // Extends the scratch area by size bytes (a multiple of 8) and returns its new start, or
 // NULL if there's no room. low is the start of the block to extend, or NULL for a new
 // one. Only the block that was added last can be extended.
@@ -36,19 +35,11 @@ bool scratch_keep(scratch_piece_t* pieces, size_t npieces);
 // Gives back the kept block. If low isn't NULL, [low, high) is the only scratch block, and
 // it moves to the top of the scratch area (where the kept block was); returns where it is now.
 uint8_t* scratch_drop_kept(uint8_t* low, uint8_t* high);
-#else
-static inline uint8_t* scratch_claim(uint8_t* low, size_t size) {
-    return NULL;
-}
-static inline void scratch_release(uint8_t* low, uint8_t* high) {
-}
-static inline bool scratch_keep(scratch_piece_t* pieces, size_t npieces) {
-    return false;
-}
-static inline uint8_t* scratch_drop_kept(uint8_t* low, uint8_t* high) {
-    return low;
-}
-#endif
+// How big the scratch area is, and the most of it that's been in use at once since
+// scratch_reset_high_water() (or ever).
+size_t scratch_size();
+size_t scratch_high_water();
+void scratch_reset_high_water();
 
 // Fills up from the end, so new items go to the front. The order isn't
 // preserved anyway, the users sort them.
@@ -68,33 +59,47 @@ public:
     size_t size() const { return end_ - begin_; }
     bool empty() const { return begin_ == end_; }
     T& operator[](size_t i) { return begin_[i]; }
+    // Whether anything didn't fit (a push_back() or a reserve() since the last release()).
+    bool failed() const { return failed_; }
 
-    void reserve(size_t count) {
-        if (count > size()) {
-            make_room((count - size()) * sizeof(T), 0);
+    // false if there's no room.
+    bool reserve(size_t count) {
+        if ((count > size()) && !make_room((count - size()) * sizeof(T), 0)) {
+            failed_ = true;
+            return false;
         }
+        return true;
     }
 
-    void push_back(const T& item) {
-        make_room(sizeof(T), GROW_BY);
+    // false if there's no room, then the item isn't added.
+    bool push_back(const T& item) {
+        if (!make_room(sizeof(T), GROW_BY)) {
+            failed_ = true;
+            return false;
+        }
         new (--begin_) T(item);
+        return true;
     }
 
     // For use with std::unique() and std::remove_if().
     void set_end(T* new_end) { end_ = new_end; }
+    // Keeps the room.
+    void clear() { begin_ = end_ = (T*) high_; }
 
-    // Frees the memory.
+    // Gives the room back.
     void release() {
-        free_block(low_, high_, on_heap_);
+        if (low_ != NULL) {
+            scratch_release(low_, high_);
+        }
         low_ = high_ = NULL;
         begin_ = end_ = NULL;
-        on_heap_ = false;
+        failed_ = false;
     }
 
     // Gives back the kept block (see scratch_drop_kept()). This list has to be the only
     // scratch block, if it has one.
     void drop_kept() {
-        if ((low_ == NULL) || on_heap_) {
+        if (low_ == NULL) {
             scratch_drop_kept(NULL, NULL);
             return;
         }
@@ -113,50 +118,27 @@ private:
     uint8_t* high_ = NULL;
     T* begin_ = NULL;
     T* end_ = NULL;
-    bool on_heap_ = false;
-
-    static void free_block(uint8_t* low, uint8_t* high, bool on_heap) {
-        if (on_heap) {
-            ::operator delete(low);
-        } else if (low != NULL) {
-            scratch_release(low, high);
-        }
-    }
+    bool failed_ = false;
 
     // Makes sure there's room for this many more bytes. extra: how much more to get if we have to get more.
-    void make_room(size_t bytes, size_t extra) {
+    bool make_room(size_t bytes, size_t extra) {
         size_t room = (uint8_t*) begin_ - low_;
         if (bytes <= room) {
-            return;
+            return true;
         }
-        if (!on_heap_) {
-            for (size_t wanted : { bytes - room + extra, bytes - room }) {
-                wanted = (wanted + 7) & ~(size_t) 7;
-                uint8_t* low = scratch_claim(low_, wanted);
-                if (low != NULL) {
-                    if (low_ == NULL) {
-                        high_ = low + wanted;
-                        begin_ = end_ = (T*) high_;
-                    }
-                    low_ = low;
-                    return;
+        for (size_t wanted : { bytes - room + extra, bytes - room }) {
+            wanted = (wanted + 7) & ~(size_t) 7;
+            uint8_t* low = scratch_claim(low_, wanted);
+            if (low != NULL) {
+                if (low_ == NULL) {
+                    high_ = low + wanted;
+                    begin_ = end_ = (T*) high_;
                 }
+                low_ = low;
+                return true;
             }
         }
-        size_t used = size() * sizeof(T);
-        size_t capacity = used + std::max(bytes, (extra != 0) ? std::max(used / 2, extra) : 0);
-        capacity = (capacity + 7) & ~(size_t) 7;
-        uint8_t* low = (uint8_t*) ::operator new(capacity);
-        uint8_t* high = low + capacity;
-        if (used > 0) {
-            memcpy(high - used, begin_, used);
-        }
-        free_block(low_, high_, on_heap_);
-        low_ = low;
-        high_ = high;
-        end_ = (T*) high;
-        begin_ = (T*) (high - used);
-        on_heap_ = true;
+        return false;
     }
 };
 
@@ -180,64 +162,61 @@ public:
     T& operator[](size_t i) { return data_[i]; }
     T& back() { return data_[size_ - 1]; }
 
-    void reserve(size_t count) {
+    // false if there's no room, then there's room for none.
+    bool reserve(size_t count) {
         release();
         size_t bytes = (count * sizeof(T) + 7) & ~(size_t) 7;
         if (bytes == 0) {
-            return;
+            return true;
         }
         uint8_t* low = scratch_claim(NULL, bytes);
-        on_heap_ = (low == NULL);
-        if (on_heap_) {
-            low = (uint8_t*) ::operator new(bytes);
+        if (low == NULL) {
+            return false;
         }
         low_ = low;
         high_ = low + bytes;
         data_ = (T*) low;
+        capacity_ = count;
+        return true;
     }
 
-    // There has to be room.
+    // Does nothing if there's no room.
     void push_back(const T& item) {
-        new (data_ + size_++) T(item);
+        if (size_ < capacity_) {
+            new (data_ + size_++) T(item);
+        }
     }
 
     // For use with std::unique().
     void set_end(T* new_end) { size_ = new_end - data_; }
+    void clear() { size_ = 0; }
+    bool empty() const { return size_ == 0; }
 
     // What scratch_keep() is to move. Its size is a multiple of 8, it can include some
     // room at the end.
     scratch_piece_t piece() { return { low_, (size_t) (high_ - low_) }; }
 
     void release() {
-        if (on_heap_) {
-            ::operator delete(low_);
-        } else if (low_ != NULL) {
+        if (low_ != NULL) {
             scratch_release(low_, high_);
         }
-        reset();
+        forget();
     }
 
-    // After scratch_keep(): the scratch block isn't ours any more (one on the heap is).
+    // After scratch_keep(): the scratch block isn't ours any more.
     void forget() {
-        if (on_heap_) {
-            ::operator delete(low_);
-        }
-        reset();
-    }
-
-private:
-    void reset() {
         low_ = high_ = NULL;
         data_ = NULL;
         size_ = 0;
-        on_heap_ = false;
+        capacity_ = 0;
     }
 
+private:
     uint8_t* low_ = NULL;
     uint8_t* high_ = NULL;
     T* data_ = NULL;
     size_t size_ = 0;
-    bool on_heap_ = false;
+    size_t capacity_ = 0;
 };
 
 #endif

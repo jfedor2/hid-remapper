@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <new>
 #include <utility>
-#include <vector>
 
 #include <pb_decode.h>
 #include <pb_encode.h>

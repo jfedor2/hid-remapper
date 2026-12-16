@@ -4,8 +4,8 @@
 
 
 
-std::vector<usage_rle_t> our_usages_rle;
-std::vector<usage_rle_t> their_usages_rle;
+usage_rle_list_t our_usages_rle;
+usage_rle_list_t their_usages_rle;
 
 volatile bool their_descriptor_updated = false;
 volatile bool suspended = false;

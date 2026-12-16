@@ -125,9 +125,13 @@ static Status from_storage(StorageResult r) {
 
 // Leave room for the fields after the usage lists.
 #define USAGE_LIST_RESERVE 384
+// A UsageRange takes at least 9 bytes (the submessage's tag and length, the fixed32 usage
+// with its tag, a count of at least 1 with its tag), so the lists run out of room before
+// they run out of ranges.
+static_assert(USAGE_RLE_MAX * 9 > DEVICE_INFO_MAX_SIZE - USAGE_LIST_RESERVE);
 
 struct usage_list_arg_t {
-    const std::vector<usage_rle_t>* list;
+    const usage_rle_list_t* list;
     bool* truncated;
 };
 

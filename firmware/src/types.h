@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 #include <cstddef>
-#include <vector>
 
 enum class ConfigCommand : int8_t {
     NO_COMMAND = 0,

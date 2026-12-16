@@ -646,9 +646,8 @@ void stadia_sanitize_report(uint8_t report_id, uint8_t* buffer, uint16_t len) {
     }
 }
 
-// Allocated only when the custom descriptor is in use. It's a copy because
-// the one in the config can change while the device runs.
-static uint8_t* custom_report_descriptor = nullptr;
+// A copy, because the one in the config can change while the device runs.
+static uint8_t custom_report_descriptor[CUSTOM_DESCRIPTOR_MAX_SIZE];
 static bool custom_descriptor_stale = false;
 
 // Output (and feature) reports from the host go to the output usages of the
@@ -671,8 +670,6 @@ bool activate_custom_descriptor() {
         !validate_custom_descriptor(custom_descriptor.data(), custom_descriptor.size())) {
         return false;
     }
-    delete[] custom_report_descriptor;
-    custom_report_descriptor = new uint8_t[custom_descriptor.size()];
     memcpy(custom_report_descriptor, custom_descriptor.data(), custom_descriptor.size());
     custom_descriptor_def.descriptor = custom_report_descriptor;
     custom_descriptor_def.descriptor_length = custom_descriptor.size();
@@ -685,7 +682,7 @@ bool activate_custom_descriptor() {
 void update_custom_descriptor_stale() {
     custom_descriptor_stale =
         (custom_descriptor.size() != custom_descriptor_def.descriptor_length) ||
-        ((custom_report_descriptor != nullptr) && (memcmp(custom_descriptor.data(), custom_report_descriptor, custom_descriptor.size()) != 0)) ||
+        (memcmp(custom_descriptor.data(), custom_report_descriptor, custom_descriptor.size()) != 0) ||
         (custom_vendor_id != custom_descriptor_def.vid) ||
         (custom_product_id != custom_descriptor_def.pid);
 }

@@ -113,7 +113,7 @@ add_executable(remapper
     src/main.cc
     src/our_gpio.cc
     src/remapper.cc
-    src/scratch_pico.cc
+    src/scratch.cc
     src/message_log.cc
     src/remapper_single.cc
     src/crc.cc
@@ -174,7 +174,7 @@ add_executable(remapper_dual_a
     src/main.cc
     src/our_gpio.cc
     src/remapper.cc
-    src/scratch_pico.cc
+    src/scratch.cc
     src/message_log.cc
     src/remapper_dual_a.cc
     src/crc.cc
@@ -244,7 +244,7 @@ add_executable(remapper_serial
     src/main.cc
     src/our_gpio.cc
     src/remapper.cc
-    src/scratch_pico.cc
+    src/scratch.cc
     src/message_log.cc
     src/remapper_serial.cc
     src/crc.cc
@@ -313,7 +313,7 @@ add_executable(remapper_bt
     src/our_gpio.cc
     src/main_bt_usb.cc
     src/remapper.cc
-    src/scratch_pico.cc
+    src/scratch.cc
     src/message_log.cc
     src/crc.cc
     src/descriptor_parser.cc
@@ -342,6 +342,8 @@ else()
 endif()
 target_compile_definitions(remapper_bt PRIVATE
     REMAPPER_BT
+    # Bluetooth builds connect fewer devices, and have less RAM to spare.
+    DEVICE_INPUTS_MAX=512
     PICO_FLASH_BANK_STORAGE_OFFSET=${remapper_bt_flash_bank_offset}
     # We use the CYW43 chip for Bluetooth only, no networking.
     CYW43_LWIP=0

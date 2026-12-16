@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cstring>
-#include <vector>
 
 #include "descriptor_parser.h"
 #include "device_inputs.h"
@@ -853,8 +852,9 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
     bool any_report_id = false;
     bool main_item_before_report_id = false;
     bool any_input = false;
-    // input report ID -> bits so far, only for the IDs used (usually a few)
-    std::vector<std::pair<uint8_t, uint32_t>> input_bits;
+    // input report ID -> bits so far
+    static uint32_t input_bits[256];
+    memset(input_bits, 0, sizeof(input_bits));
 
     int idx = 0;
     while (idx < len) {
@@ -903,14 +903,9 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
                 }
                 if (item == HID_INPUT) {
                     any_input = true;
-                    auto it = std::find_if(input_bits.begin(), input_bits.end(), [report_id](auto const& x) { return x.first == report_id; });
-                    if (it == input_bits.end()) {
-                        input_bits.push_back({ report_id, 0 });
-                        it = input_bits.end() - 1;
-                    }
-                    it->second += report_size * report_count;
+                    input_bits[report_id] += report_size * report_count;
                     // with a report ID, the ID takes one of the 64 bytes
-                    if (it->second > (uint32_t) ((report_id != 0) ? 63 : 64) * 8) {
+                    if (input_bits[report_id] > (uint32_t) ((report_id != 0) ? 63 : 64) * 8) {
                         return false;
                     }
                 }

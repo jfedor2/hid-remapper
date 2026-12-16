@@ -47,6 +47,10 @@ add_dependencies(app git_describe)
 target_compile_definitions(app PRIVATE
     REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_BLUETOOTH
     REMAPPER_BOARD="${BOARD}"
+    # Bluetooth builds connect fewer devices, and have less RAM to spare.
+    DEVICE_INPUTS_MAX=512
+    # What's left over for rebuilding the tables when devices connect, see scratch.cc.
+    SCRATCH_BYTES=12288
 )
 
 target_include_directories(app PRIVATE ${REMAPPER_SRC} ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH} ${GIT_DESCRIBE_DIR})
@@ -66,6 +70,7 @@ target_sources(app PRIVATE
     ${REMAPPER_SRC}/our_descriptor.cc
     ${REMAPPER_SRC}/quirks.cc
     ${REMAPPER_SRC}/remapper.cc
+    ${REMAPPER_SRC}/scratch.cc
     ${REMAPPER_SRC}/message_log.cc
     ${REMAPPER_SRC}/ps_auth.cc
     ${CONFIG_PROTO_GEN_DIR}/config.pb.c
