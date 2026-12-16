@@ -225,11 +225,17 @@ struct span_t {
 struct reverse_mapping_t {
     uint32_t target;
     uint8_t default_value = 0;  // should be int32_t theoretically, but currently all defaults fit uint8_t
+    bool is_relative : 1;
+    bool has_own_usage : 1;
+    bool to_devices : 1;  // the target is (or was) a device's output, see our_usages()
+    bool has_passthroughs : 1;  // it has passthrough sources, see first_passthrough
     uint16_t target_port = 0;  // port_path() of the devices whose outputs it goes to, 0 = all
-    bool is_relative = false;
     uint8_t target_tlc = 0;  // canonical_tlc() of the target
-    bool has_own_usage = false;
-    bool to_devices = false;  // the target is (or was) a device's output, see our_usages()
+    uint8_t our_input = 0;  // relative targets (always one of our inputs): the index in our_inputs
+    // In passthroughs: where this target's passthrough sources start, if it has any (they
+    // go on until the next PASSTHROUGH_LEADS or the next reverse mapping's). The lone
+    // passthrough targets that come before it in target order are the ones before that.
+    uint16_t first_passthrough = 0;
     uint16_t nsources = 0;
     uint16_t ndevice_usages = 0;
     out_usage_def_t own_usage;  // where the value goes if it's not a device's output
@@ -245,14 +251,18 @@ struct reverse_mapping_t {
     }
 };
 
-// A target that only unmapped passthrough feeds (most of them, with passthrough on): what
-// its reverse_mapping_t and its one map_source_t would have that matters, in less room.
+// A source from unmapped passthrough, in less room than a map_source_t. A target that only
+// passthrough feeds has no reverse_mapping_t: the first of its passthrough_t says where the
+// value goes instead (PASSTHROUGH_LEADS). Our own usage is described by indexes, see
+// passthrough_own_usage(). Targets that need what only a reverse mapping has (the scroll
+// axes, our own pages) get a map_source_t instead.
 struct passthrough_t {
     uint32_t target;
-    const input_list_t* input;
-    out_usage_def_t own_usage;
+    uint16_t list;                // in input_lists
+    uint16_t own_index;           // PASSTHROUGH_OWN_INPUT: in our_inputs; PASSTHROUGH_OWN_ARRAY: usage - the range's first
     uint16_t first_device_usage;  // in device_out_usages
-    uint16_t ndevice_usages;
+    uint8_t ndevice_usages;
+    uint8_t report;  // in our_reports (low 4 bits); PASSTHROUGH_OWN_ARRAY: in our_array_range_usages (high 4 bits)
     uint8_t target_tlc;
     uint8_t layer_mask;
     uint8_t default_value;
@@ -260,11 +270,16 @@ struct passthrough_t {
 };
 
 #define PASSTHROUGH_TARGET_RELATIVE (1 << 0)
-#define PASSTHROUGH_HAS_OWN_USAGE (1 << 1)
-#define PASSTHROUGH_TO_DEVICES (1 << 2)
-#define PASSTHROUGH_SOURCE_RELATIVE (1 << 3)
-#define PASSTHROUGH_SOURCE_BINARY (1 << 4)
-#define PASSTHROUGH_FROM_HOST (1 << 5)  // our output to devices' outputs
+#define PASSTHROUGH_TO_DEVICES (1 << 1)
+#define PASSTHROUGH_SOURCE_RELATIVE (1 << 2)
+#define PASSTHROUGH_SOURCE_BINARY (1 << 3)
+#define PASSTHROUGH_FROM_HOST (1 << 4)  // our output to devices' outputs
+#define PASSTHROUGH_LEADS (1 << 5)      // the target has no reverse mapping, this one has what it would
+#define PASSTHROUGH_OWN_MASK (3 << 6)   // where the value goes, if PASSTHROUGH_LEADS and not to devices
+#define PASSTHROUGH_OWN_NONE (0 << 6)
+#define PASSTHROUGH_OWN_INPUT (1 << 6)
+#define PASSTHROUGH_OWN_ARRAY (2 << 6)
+#define PASSTHROUGH_OWN_DPAD (3 << 6)
 
 // Tap and hold states are input states of their own, computed from the
 // input at the start of each frame (tap is 1 for one frame when the input
