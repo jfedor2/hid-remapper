@@ -19,7 +19,6 @@
 #define NOUR_BUILTIN_DESCRIPTORS 6
 #define CUSTOM_DESCRIPTOR_NUMBER 6
 #define NOUR_DESCRIPTORS 7
-#define CUSTOM_DESCRIPTOR_MAX_SIZE 1024
 
 typedef void (*device_connected_t)(uint16_t interface, uint16_t vid, uint16_t pid);
 typedef void (*device_disconnected_t)(uint8_t dev_addr);

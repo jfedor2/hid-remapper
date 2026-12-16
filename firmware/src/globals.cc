@@ -24,13 +24,10 @@ bool normalize_gamepad_inputs = true;
 bool lock_configuration = false;
 bool config_interface_enabled = true;
 
-std::vector<mapping_config_t> config_mappings;
 
 uint8_t resolution_multiplier = 0;
 
-std::vector<macro_t> macros;
 
-std::vector<std::vector<expr_elem_t>> expressions;
 
 bool monitor_enabled = false;
 
@@ -40,9 +37,7 @@ uint8_t our_boot_protocol = BOOT_PROTOCOL_NONE;
 uint8_t gpio_out_state[4] = { 0 };
 uint16_t digipot_state[NDIGIPOTS] = { 0 };
 
-std::vector<tlc_quirk_t> quirks;
 
-std::vector<uint8_t> custom_descriptor;
 uint16_t custom_vendor_id = 0;
 uint16_t custom_product_id = 0;
 

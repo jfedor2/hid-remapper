@@ -43,6 +43,7 @@ enum class Status : uint8_t {
     NOT_WRITABLE = 10,
     BAD_COMMAND = 11,
     NEWER_VERSION = 12,
+    CONFIG_TOO_BIG = 13,
 };
 
 #define RESPONSE_DATA_SIZE (CONFIG_REPORT_SIZE - 4)
@@ -341,7 +342,13 @@ static void write_commit(uint32_t crc, uint8_t flags) {
 
     ApplyConfigResult result = apply_config_pb(slots.written_data(), slots.written_length(), false);
     if (result != ApplyConfigResult::OK) {
-        status = (result == ApplyConfigResult::NEWER_VERSION) ? Status::NEWER_VERSION : Status::DECODE_ERROR;
+        if (result == ApplyConfigResult::NEWER_VERSION) {
+            status = Status::NEWER_VERSION;
+        } else if (result == ApplyConfigResult::TOO_BIG) {
+            status = Status::CONFIG_TOO_BIG;
+        } else {
+            status = Status::DECODE_ERROR;
+        }
         if (slots.abort()) {
             reload_running_config();
         }

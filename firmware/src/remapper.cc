@@ -23,9 +23,6 @@
 
 #define MAX_REPORT_SIZE 64
 
-const uint8_t MAPPING_FLAG_STICKY = 1 << 0;
-const uint8_t MAPPING_FLAG_TAP = 1 << 1;
-const uint8_t MAPPING_FLAG_HOLD = 1 << 2;
 
 const uint8_t V_RESOLUTION_BITMASK = (1 << 0);
 const uint8_t H_RESOLUTION_BITMASK = (1 << 2);
@@ -311,7 +308,7 @@ uint32_t processing_time;
 
 // Empty from when a config is loaded until set_mapping_from_config(), so that the
 // new config's expressions aren't evaluated before they're checked.
-std::vector<bool> expression_valid;
+static bool expression_valid[MAX_EXPRESSIONS];  // as many as expressions.size()
 
 // The last value the monitor reported for each input (tlc, usage), the ones that aren't
 // zero: a value that goes back to zero is removed. When it's full, a new value isn't
@@ -726,7 +723,7 @@ bool is_expr_valid(uint16_t expr, uint16_t& nregisters) {
 // Returns the highest register number the (valid) expressions can use.
 uint16_t validate_expressions() {
     uint16_t nregisters = 0;
-    std::vector<bool>(expressions.size()).swap(expression_valid);
+    std::fill(expression_valid, expression_valid + MAX_EXPRESSIONS, false);
     for (uint16_t i = 0; i < expressions.size(); i++) {
         expression_valid[i] = is_expr_valid(i, nregisters);
         if (!expression_valid[i]) {
@@ -737,7 +734,7 @@ uint16_t validate_expressions() {
 }
 
 void invalidate_expr_input_cache() {
-    for (auto& expr : expressions) {
+    for (auto expr : expressions) {
         for (auto& elem : expr) {
             elem.input = NULL;
         }
@@ -1025,7 +1022,7 @@ static inline bool macro_source_pressed(const map_source_t& map_source) {
 }
 
 // The index of the macro a macro step references, or -1.
-static int32_t macro_reference(const std::vector<macro_usage_t>& entry) {
+static int32_t macro_reference(config_span_t<macro_usage_t> entry) {
     for (auto const& item : entry) {
         if (is_ours(item.usage, item.tlc, MACRO_USAGE_PAGE) && ((item.usage & 0xFFFF) != 0)) {
             return (item.usage & 0xFFFF) - 1;
@@ -1743,7 +1740,7 @@ int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run) {
     static stack_value_t stack[STACK_SIZE];
     bool debug = false;
     int16_t ptr = -1;
-    if ((expr >= expression_valid.size()) || !expression_valid[expr]) {
+    if ((expr >= expressions.size()) || !expression_valid[expr]) {
         return 0;
     }
     for (auto& elem : expressions[expr]) {
@@ -3837,7 +3834,7 @@ void print_stats() {
 
 void reset_state() {
     std::fill(registers.begin(), registers.end(), 0);
-    expression_valid.clear();
+    std::fill(expression_valid, expression_valid + MAX_EXPRESSIONS, false);
     std::fill(accumulated, accumulated + OUR_INPUTS_MAX, 0);
     layer_state_mask = 1;
     frame_counter = 0;

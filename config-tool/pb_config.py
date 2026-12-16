@@ -64,6 +64,7 @@ STATUS = {
     10: "NOT_WRITABLE",
     11: "BAD_COMMAND",
     12: "NEWER_VERSION",
+    13: "CONFIG_TOO_BIG",
 }
 STATUS_OK = 1
 

@@ -38,21 +38,12 @@ SlotPair& config_slots() {
     return slots;
 }
 
-static const uint8_t MAPPING_FLAG_STICKY = 1 << 0;
-static const uint8_t MAPPING_FLAG_TAP = 1 << 1;
-static const uint8_t MAPPING_FLAG_HOLD = 1 << 2;
-
 static const uint32_t DEFAULT_SCALING = 1000;
 static const uint8_t MAX_OP = (uint8_t) Op::MACROQ;
 
-// Everything a Config message sets, decoded and validated before any of it
-// replaces the current config. Starts out with the defaults.
+// Everything a Config message sets that isn't in the config storage. Starts out with
+// the defaults.
 struct staged_config_t {
-    std::vector<mapping_config_t> mappings;
-    std::vector<macro_t> macros;
-    std::vector<std::vector<expr_elem_t>> expressions;
-    std::vector<tlc_quirk_t> quirks;
-
     uint8_t unmapped_passthrough_layer_mask = 0b11111111;
     uint32_t partial_scroll_timeout = 1000000;
     uint32_t tap_hold_threshold = 200000;
@@ -64,39 +55,60 @@ struct staged_config_t {
     uint8_t gpio_output_mode = 0;
     bool normalize_gamepad_inputs = true;
     bool lock_configuration = false;
-    std::vector<uint8_t> custom_descriptor;
+    const uint8_t* custom_descriptor = nullptr;  // in the message
+    uint16_t custom_descriptor_length = 0;
     uint16_t custom_vendor_id = 0;
     uint16_t custom_product_id = 0;
 };
 
 // Decoding
+//
+// The message is decoded twice, see config_builder_t. Nothing is copied aside: the
+// packed arrays and the custom descriptor are read where they are in the message.
 
-static bool decode_fixed32_list(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* list = (std::vector<uint32_t>*) *arg;
-    while (stream->bytes_left) {
-        uint32_t value;
-        if (!pb_decode_fixed32(stream, &value)) {
-            return false;
-        }
-        list->push_back(value);
+static const uint8_t* message_start;
+static const uint8_t* message_end;
+
+// Where a packed array is in the message.
+struct packed_t {
+    const uint8_t* data = nullptr;
+    size_t len = 0;
+};
+
+static bool record_packed(pb_istream_t* stream, const pb_field_t* field, void** arg) {
+    auto* packed = (packed_t*) *arg;
+    const uint8_t* data = (const uint8_t*) stream->state;
+    // Not packed (nanopb gives us a copy of the one value then), or in more than one piece.
+    if ((data < message_start) || (data + stream->bytes_left > message_end) || (packed->data != nullptr)) {
+        return false;
     }
-    return true;
+    packed->data = data;
+    packed->len = stream->bytes_left;
+    return pb_read(stream, nullptr, stream->bytes_left);
 }
 
-static bool decode_varint_list(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* list = (std::vector<uint32_t>*) *arg;
-    while (stream->bytes_left) {
-        uint32_t value;
-        if (!pb_decode_varint32(stream, &value)) {
+// Reads a packed array's values one by one.
+struct packed_reader_t {
+    pb_istream_t stream;
+
+    packed_reader_t(const packed_t& packed)
+        : stream(pb_istream_from_buffer(packed.data, packed.len)) {
+    }
+    bool more() const { return stream.bytes_left > 0; }
+    bool fixed32(uint32_t* value) { return pb_decode_fixed32(&stream, value); }
+    bool varint32(uint32_t* value) { return pb_decode_varint32(&stream, value); }
+    bool sint32(int32_t* value) {
+        int64_t v;
+        if (!pb_decode_svarint(&stream, &v) || (v < INT32_MIN) || (v > INT32_MAX)) {
             return false;
         }
-        list->push_back(value);
+        *value = v;
+        return true;
     }
-    return true;
-}
+};
 
 static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* staged = (staged_config_t*) *arg;
+    auto* builder = (config_builder_t*) *arg;
     hid_remapper_Mapping m = hid_remapper_Mapping_init_zero;
     if (!pb_decode(stream, hid_remapper_Mapping_fields, &m)) {
         return false;
@@ -104,7 +116,7 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
     if ((m.layer_mask > 0xFF) || (m.source_port > 0xFFFF) || (m.target_port > 0xFFFF)) {
         return false;
     }
-    staged->mappings.push_back((mapping_config_t){
+    builder->add_mapping((mapping_config_t){
         .target_usage = m.target_usage,
         .source_usage = m.source_usage,
         .scaling = m.has_scaling ? m.scaling : (int32_t) DEFAULT_SCALING,
@@ -120,78 +132,83 @@ static bool decode_mapping(pb_istream_t* stream, const pb_field_t* field, void**
     return true;
 }
 
-static bool decode_sint32_list(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* list = (std::vector<int32_t>*) *arg;
-    while (stream->bytes_left) {
-        int64_t value;
-        if (!pb_decode_svarint(stream, &value) || (value < INT32_MIN) || (value > INT32_MAX)) {
-            return false;
-        }
-        list->push_back(value);
-    }
-    return true;
-}
-
 static bool decode_macro_entry(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* entries = (std::vector<std::vector<macro_usage_t>>*) *arg;
-    std::vector<uint32_t> usages;
-    std::vector<uint32_t> collections;
-    std::vector<int32_t> values;
+    auto* builder = (config_builder_t*) *arg;
+    packed_t usages;
+    packed_t collections;
+    packed_t values;
     hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
-    e.usages.funcs.decode = decode_fixed32_list;
+    e.usages.funcs.decode = record_packed;
     e.usages.arg = &usages;
-    e.collections.funcs.decode = decode_fixed32_list;
+    e.collections.funcs.decode = record_packed;
     e.collections.arg = &collections;
-    e.values.funcs.decode = decode_sint32_list;
+    e.values.funcs.decode = record_packed;
     e.values.arg = &values;
     if (!pb_decode(stream, hid_remapper_MacroEntry_fields, &e)) {
         return false;
     }
-    auto& entry = entries->emplace_back();
-    entry.reserve(usages.size());
-    for (size_t i = 0; i < usages.size(); i++) {
-        uint8_t tlc = (i < collections.size()) ? intern_tlc(collections[i]) : 0;
-        int32_t value = (i < values.size()) ? values[i] : 1;
+    builder->start_macro_entry();
+    packed_reader_t usage_reader(usages);
+    packed_reader_t collection_reader(collections);
+    packed_reader_t value_reader(values);
+    while (usage_reader.more()) {
+        uint32_t usage;
+        uint32_t collection = 0;
+        int32_t value = 1;
+        if (!usage_reader.fixed32(&usage) ||
+            (collection_reader.more() && !collection_reader.fixed32(&collection)) ||
+            (value_reader.more() && !value_reader.sint32(&value))) {
+            return false;
+        }
         if ((value < -MACRO_VALUE_MAX) || (value > MACRO_VALUE_MAX)) {
             return false;
         }
-        entry.push_back((macro_usage_t){ .usage = usages[i], .tlc = canonical_tlc(usages[i], tlc), .value = value });
+        uint8_t tlc = (collections.data != nullptr) ? intern_tlc(collection) : 0;
+        builder->add_macro_item((macro_usage_t){ .usage = usage, .tlc = canonical_tlc(usage, tlc), .value = value });
+    }
+    // what's left of the other two (if they're longer) has to be valid too
+    uint32_t ignored;
+    int32_t ignored_value;
+    while (collection_reader.more()) {
+        if (!collection_reader.fixed32(&ignored)) {
+            return false;
+        }
+    }
+    while (value_reader.more()) {
+        if (!value_reader.sint32(&ignored_value)) {
+            return false;
+        }
     }
     return true;
 }
 
 static bool decode_macro(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* staged = (staged_config_t*) *arg;
-    macro_t macro;
+    auto* builder = (config_builder_t*) *arg;
     hid_remapper_Macro m = hid_remapper_Macro_init_zero;
     m.entries.funcs.decode = decode_macro_entry;
-    m.entries.arg = &macro.entries;
+    m.entries.arg = builder;
+    builder->start_macro();
     if (!pb_decode(stream, hid_remapper_Macro_fields, &m)) {
         return false;
     }
     if ((m.index >= MAX_MACROS) || (m.entry_duration > 0xFFFF)) {
         return false;
     }
-    macro.entry_duration = m.entry_duration;
-    macro.repeating = m.repeating;
-    if (m.index >= staged->macros.size()) {
-        staged->macros.resize(m.index + 1);
-    }
-    staged->macros[m.index] = std::move(macro);
+    builder->end_macro(m.index, m.entry_duration, m.repeating);
     return true;
 }
 
 static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* staged = (staged_config_t*) *arg;
-    std::vector<uint32_t> ops;
-    std::vector<uint32_t> operands;
-    std::vector<uint32_t> operand_collections;
+    auto* builder = (config_builder_t*) *arg;
+    packed_t ops;
+    packed_t operands;
+    packed_t operand_collections;
     hid_remapper_Expression e = hid_remapper_Expression_init_zero;
-    e.ops.funcs.decode = decode_varint_list;
+    e.ops.funcs.decode = record_packed;
     e.ops.arg = &ops;
-    e.operands.funcs.decode = decode_fixed32_list;
+    e.operands.funcs.decode = record_packed;
     e.operands.arg = &operands;
-    e.operand_collections.funcs.decode = decode_fixed32_list;
+    e.operand_collections.funcs.decode = record_packed;
     e.operand_collections.arg = &operand_collections;
     if (!pb_decode(stream, hid_remapper_Expression_fields, &e)) {
         return false;
@@ -200,12 +217,13 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
         return false;
     }
 
-    std::vector<expr_elem_t> elems;
-    elems.reserve(ops.size() - std::count(ops.begin(), ops.end(), (uint32_t) Op::COMMENT));
-    size_t next_operand = 0;
-    size_t next_usage = 0;
-    for (uint32_t op : ops) {
-        if (op > MAX_OP) {
+    builder->start_expression();
+    packed_reader_t op_reader(ops);
+    packed_reader_t operand_reader(operands);
+    packed_reader_t collection_reader(operand_collections);
+    while (op_reader.more()) {
+        uint32_t op;
+        if (!op_reader.varint32(&op) || (op > MAX_OP)) {
             return false;
         }
         if ((Op) op == Op::COMMENT) {
@@ -214,33 +232,31 @@ static bool decode_expression(pb_istream_t* stream, const pb_field_t* field, voi
         uint32_t val = 0;
         uint8_t tlc = 0;
         if (op_has_operand((Op) op)) {
-            if (next_operand >= operands.size()) {
+            if (!operand_reader.more() || !operand_reader.fixed32(&val)) {
                 return false;
             }
-            val = operands[next_operand++];
         }
         if (op_pushes_usage((Op) op)) {
-            if (next_usage < operand_collections.size()) {
-                tlc = intern_tlc(operand_collections[next_usage]);
+            if (collection_reader.more()) {
+                uint32_t collection;
+                if (!collection_reader.fixed32(&collection)) {
+                    return false;
+                }
+                tlc = intern_tlc(collection);
             }
             tlc = canonical_tlc(val, tlc);
-            next_usage++;
         }
-        elems.push_back((expr_elem_t){ .op = (Op) op, .tlc = tlc, .val = val });
+        builder->add_expr_op((expr_elem_t){ .op = (Op) op, .tlc = tlc, .val = val });
     }
-    if (next_operand != operands.size()) {
+    if (operand_reader.more()) {
         return false;
     }
-
-    if (e.index >= staged->expressions.size()) {
-        staged->expressions.resize(e.index + 1);
-    }
-    staged->expressions[e.index] = std::move(elems);
+    builder->end_expression(e.index);
     return true;
 }
 
 static bool decode_quirk(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* staged = (staged_config_t*) *arg;
+    auto* builder = (config_builder_t*) *arg;
     hid_remapper_Quirk q = hid_remapper_Quirk_init_zero;
     if (!pb_decode(stream, hid_remapper_Quirk_fields, &q)) {
         return false;
@@ -261,32 +277,36 @@ static bool decode_quirk(pb_istream_t* stream, const pb_field_t* field, void** a
                                  (q.is_signed ? QUIRK_FLAG_SIGNED_MASK : 0)),
     } };
     quirk.tlc = q.has_collection ? intern_tlc(q.collection) : (uint8_t) 0;
-    staged->quirks.push_back(quirk);
+    builder->add_quirk(quirk);
     return true;
 }
 
 static bool decode_bytes(pb_istream_t* stream, const pb_field_t* field, void** arg) {
-    auto* bytes = (std::vector<uint8_t>*) *arg;
-    if (stream->bytes_left > CUSTOM_DESCRIPTOR_MAX_SIZE) {
+    auto* staged = (staged_config_t*) *arg;
+    const uint8_t* data = (const uint8_t*) stream->state;
+    if ((stream->bytes_left > CUSTOM_DESCRIPTOR_MAX_SIZE) || (data < message_start) || (data + stream->bytes_left > message_end)) {
         return false;
     }
-    bytes->resize(stream->bytes_left);
-    return pb_read(stream, bytes->data(), bytes->size());
+    staged->custom_descriptor = data;
+    staged->custom_descriptor_length = stream->bytes_left;
+    return pb_read(stream, nullptr, stream->bytes_left);
 }
 
-static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged_config_t& staged) {
+static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged_config_t& staged, config_builder_t& builder) {
     hid_remapper_Config c = hid_remapper_Config_init_zero;
     c.mappings.funcs.decode = decode_mapping;
-    c.mappings.arg = &staged;
+    c.mappings.arg = &builder;
     c.macros.funcs.decode = decode_macro;
-    c.macros.arg = &staged;
+    c.macros.arg = &builder;
     c.expressions.funcs.decode = decode_expression;
-    c.expressions.arg = &staged;
+    c.expressions.arg = &builder;
     c.quirks.funcs.decode = decode_quirk;
-    c.quirks.arg = &staged;
+    c.quirks.arg = &builder;
     c.custom_descriptor.funcs.decode = decode_bytes;
-    c.custom_descriptor.arg = &staged.custom_descriptor;
+    c.custom_descriptor.arg = &staged;
 
+    message_start = data;
+    message_end = data + len;
     pb_istream_t stream = pb_istream_from_buffer(data, len);
     if (!pb_decode(&stream, hid_remapper_Config_fields, &c)) {
         printf("config: decode failed: %s\n", PB_GET_ERROR(&stream));
@@ -359,7 +379,7 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
     // The custom descriptor is only checked when it's selected, so that one
     // that's being worked on can be kept while using another device type.
     if ((staged.our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER) &&
-        !validate_custom_descriptor(staged.custom_descriptor.data(), staged.custom_descriptor.size())) {
+        !validate_custom_descriptor(staged.custom_descriptor, staged.custom_descriptor_length)) {
         printf("config: custom descriptor doesn't validate\n");
         return ApplyConfigResult::INVALID;
     }
@@ -367,38 +387,31 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
     return ApplyConfigResult::OK;
 }
 
-// Back to its defaults, constructed in place: a temporary staged_config_t
-// would take a big part of the stack (the Bluetooth version's is 2 KB).
-static void reset_staged(staged_config_t& staged) {
-    staged.~staged_config_t();
-    new (&staged) staged_config_t();
-}
-
 ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boot) {
-    // Static because it's big-ish and would otherwise live on the stack.
+    // Static because it would otherwise take a part of the stack.
     static staged_config_t staged;
-    reset_staged(staged);
+    static config_builder_t builder;
 
-    ApplyConfigResult result = decode_config(data, len, staged);
+    staged = staged_config_t();
+    builder = config_builder_t();
+    ApplyConfigResult result = decode_config(data, len, staged, builder);
     if (result != ApplyConfigResult::OK) {
         return result;
     }
-
-    config_mappings.swap(staged.mappings);
-
-    my_mutex_enter(MutexId::MACROS);
-    macros.swap(staged.macros);
-    macros.shrink_to_fit();
-    my_mutex_exit(MutexId::MACROS);
-
-    my_mutex_enter(MutexId::EXPRESSIONS);
-    expressions.swap(staged.expressions);
-    expressions.shrink_to_fit();
-    my_mutex_exit(MutexId::EXPRESSIONS);
-
-    my_mutex_enter(MutexId::QUIRKS);
-    quirks.swap(staged.quirks);
-    my_mutex_exit(MutexId::QUIRKS);
+    if (!builder.start_fill()) {
+        printf("config: too big (%lu units, %u allowed)\n", (unsigned long) builder.units(), CONFIG_UNITS);
+        return ApplyConfigResult::TOO_BIG;
+    }
+    // The same message decodes the same way again; this time it goes in the storage.
+    staged = staged_config_t();
+    result = decode_config(data, len, staged, builder);
+    if (staged.custom_descriptor != nullptr) {
+        builder.set_custom_descriptor(staged.custom_descriptor, staged.custom_descriptor_length);
+    }
+    builder.finish();
+    if (result != ApplyConfigResult::OK) {  // can't happen
+        return result;
+    }
 
     unmapped_passthrough_layer_mask = staged.unmapped_passthrough_layer_mask;
     partial_scroll_timeout = staged.partial_scroll_timeout;
@@ -417,15 +430,11 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
     // Takes effect after a restart (see config_pb_init()).
     lock_configuration = staged.lock_configuration;
-    custom_descriptor.swap(staged.custom_descriptor);
     custom_vendor_id = staged.custom_vendor_id;
     custom_product_id = staged.custom_product_id;
     if (!at_boot) {
         update_custom_descriptor_stale();
     }
-
-    // Free the old config.
-    reset_staged(staged);
 
     return ApplyConfigResult::OK;
 }
@@ -466,7 +475,7 @@ static bool encode_mappings(pb_ostream_t* stream, const pb_field_t* field, void*
 // A macro entry's usages, or (only if any of them has one) their top-level collections.
 template <bool collections>
 static bool encode_macro_usages(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* entry = (const std::vector<macro_usage_t>*) *arg;
+    auto* entry = (const config_span_t<macro_usage_t>*) *arg;
     bool any = !entry->empty();
     if (collections) {
         any = false;
@@ -492,7 +501,7 @@ static bool encode_macro_usages(pb_ostream_t* stream, const pb_field_t* field, v
 
 // Only if any of them isn't 1.
 static bool encode_macro_values(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* entry = (const std::vector<macro_usage_t>*) *arg;
+    auto* entry = (const config_span_t<macro_usage_t>*) *arg;
     pb_ostream_t sizing = PB_OSTREAM_SIZING;
     bool any = false;
     for (auto const& item : *entry) {
@@ -515,8 +524,8 @@ static bool encode_macro_values(pb_ostream_t* stream, const pb_field_t* field, v
 }
 
 static bool encode_macro_entries(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* entries = (const std::vector<std::vector<macro_usage_t>>*) *arg;
-    for (auto const& entry : *entries) {
+    auto* entries = (const macro_entries_t*) *arg;
+    for (auto entry : *entries) {
         hid_remapper_MacroEntry e = hid_remapper_MacroEntry_init_zero;
         e.usages.funcs.encode = encode_macro_usages<false>;
         e.usages.arg = (void*) &entry;
@@ -553,7 +562,7 @@ static bool encode_macros(pb_ostream_t* stream, const pb_field_t* field, void* c
 }
 
 static bool encode_expr_ops(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* elems = (const std::vector<expr_elem_t>*) *arg;
+    auto* elems = (const config_span_t<expr_elem_t>*) *arg;
     pb_ostream_t sizing = PB_OSTREAM_SIZING;
     for (auto const& elem : *elems) {
         pb_encode_varint(&sizing, (uint8_t) elem.op);
@@ -571,7 +580,7 @@ static bool encode_expr_ops(pb_ostream_t* stream, const pb_field_t* field, void*
 }
 
 static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* elems = (const std::vector<expr_elem_t>*) *arg;
+    auto* elems = (const config_span_t<expr_elem_t>*) *arg;
     uint32_t count = 0;
     for (auto const& elem : *elems) {
         if (op_has_operand(elem.op)) {
@@ -597,7 +606,7 @@ static bool encode_expr_operands(pb_ostream_t* stream, const pb_field_t* field, 
 
 // One per op_pushes_usage(), only if any of them has a top-level collection.
 static bool encode_expr_operand_collections(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
-    auto* elems = (const std::vector<expr_elem_t>*) *arg;
+    auto* elems = (const config_span_t<expr_elem_t>*) *arg;
     uint32_t count = 0;
     bool any = false;
     for (auto const& elem : *elems) {
@@ -626,17 +635,18 @@ static bool encode_expr_operand_collections(pb_ostream_t* stream, const pb_field
 
 static bool encode_expressions(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
     for (uint32_t i = 0; i < expressions.size(); i++) {
-        if (expressions[i].empty()) {
+        auto expr = expressions[i];
+        if (expr.empty()) {
             continue;
         }
         hid_remapper_Expression e = hid_remapper_Expression_init_zero;
         e.index = i;
         e.ops.funcs.encode = encode_expr_ops;
-        e.ops.arg = (void*) &expressions[i];
+        e.ops.arg = (void*) &expr;
         e.operands.funcs.encode = encode_expr_operands;
-        e.operands.arg = (void*) &expressions[i];
+        e.operands.arg = (void*) &expr;
         e.operand_collections.funcs.encode = encode_expr_operand_collections;
-        e.operand_collections.arg = (void*) &expressions[i];
+        e.operand_collections.arg = (void*) &expr;
         if (!pb_encode_tag_for_field(stream, field) ||
             !pb_encode_submessage(stream, hid_remapper_Expression_fields, &e)) {
             return false;

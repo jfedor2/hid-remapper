@@ -23,6 +23,7 @@ enum class ApplyConfigResult : uint8_t {
     OK,
     INVALID,        // doesn't decode or doesn't validate
     NEWER_VERSION,  // config_version is higher than CONFIG_PB_VERSION
+    TOO_BIG,        // over CONFIG_UNITS or another limit
 };
 
 // Decodes a config and, if it's valid, makes it the current one. Settings

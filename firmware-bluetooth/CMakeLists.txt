@@ -56,6 +56,7 @@ target_sources(app PRIVATE
     src/storage_nrf.cc
     ${REMAPPER_SRC}/config.cc
     ${REMAPPER_SRC}/config_pb.cc
+    ${REMAPPER_SRC}/config_store.cc
     ${REMAPPER_SRC}/config_pb_cmds.cc
     ${REMAPPER_SRC}/config_storage.cc
     ${REMAPPER_SRC}/crc.cc

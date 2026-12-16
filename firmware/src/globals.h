@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "config_store.h"
 #include "our_descriptor.h"
 #include "types.h"
 
@@ -31,21 +32,11 @@ extern bool normalize_gamepad_inputs;
 extern bool lock_configuration;  // the setting
 extern bool config_interface_enabled;  // decided at boot
 
-extern std::vector<mapping_config_t> config_mappings;
 
 extern uint8_t resolution_multiplier;
 
 #define NLAYERS 4
 
-// There are as many macros, expressions and registers as the config uses. These just
-// keep a config from asking for ridiculous amounts of memory. They can be raised in custom
-// builds, the config tool asks the device what they are.
-#define MAX_MACROS 128
-#define MAX_EXPRESSIONS 128
-#define MAX_REGISTERS 256
-
-extern std::vector<macro_t> macros;
-extern std::vector<std::vector<expr_elem_t>> expressions;
 
 extern bool monitor_enabled;
 
@@ -59,10 +50,8 @@ extern uint8_t gpio_out_state[4];
 #endif
 extern uint16_t digipot_state[NDIGIPOTS];
 
-extern std::vector<tlc_quirk_t> quirks;
 
 // The user-defined descriptor (our_descriptor_number == CUSTOM_DESCRIPTOR_NUMBER).
-extern std::vector<uint8_t> custom_descriptor;
 extern uint16_t custom_vendor_id;  // 0 = default
 extern uint16_t custom_product_id;
 

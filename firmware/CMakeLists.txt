@@ -80,6 +80,7 @@ function(add_config_proto TARGET VARIANT)
     )
     target_sources(${TARGET} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/src/config_pb.cc
+        ${CMAKE_CURRENT_LIST_DIR}/src/config_store.cc
         ${CMAKE_CURRENT_LIST_DIR}/src/config_pb_cmds.cc
         ${CMAKE_CURRENT_LIST_DIR}/src/config_storage.cc
         ${CMAKE_CURRENT_LIST_DIR}/src/storage_rp.cc
