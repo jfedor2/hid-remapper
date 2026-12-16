@@ -39,6 +39,7 @@ extern "C" {
 #include "descriptor_parser.h"
 #include "git_describe.h"
 #include "globals.h"
+#include "malloc_guard.h"
 #include "message_log.h"
 #include "our_descriptor.h"
 #include "our_gpio.h"
@@ -1079,7 +1080,9 @@ int main() {
     BT_LOG("powering on Bluetooth");
     hci_power_control(HCI_POWER_ON);
 
+    malloc_guard_arm();
     while (true) {
+        malloc_guard_report();
         cyw43_arch_poll();
 
         bool tick;

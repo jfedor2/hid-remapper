@@ -73,6 +73,16 @@ add_custom_target(git_describe
     BYPRODUCTS ${GIT_DESCRIBE_DIR}/git_describe.h
 )
 
+# cmake -DMEMORY_CHECKS=ON: report anything allocated once the main loop runs (malloc_guard.cc).
+option(MEMORY_CHECKS "Report allocations after boot" OFF)
+function(add_memory_checks TARGET)
+    if(MEMORY_CHECKS)
+        target_compile_definitions(${TARGET} PRIVATE MEMORY_CHECKS)
+        target_link_options(${TARGET} PRIVATE
+            -Wl,--wrap=_malloc_r -Wl,--wrap=_calloc_r -Wl,--wrap=_realloc_r -Wl,--wrap=_memalign_r)
+    endif()
+endfunction()
+
 function(add_config_proto TARGET VARIANT)
     target_compile_definitions(${TARGET} PRIVATE
         REMAPPER_VARIANT=hid_remapper_Variant_VARIANT_${VARIANT}
@@ -114,6 +124,7 @@ add_executable(remapper
     src/our_gpio.cc
     src/remapper.cc
     src/scratch.cc
+    src/malloc_guard.cc
     src/message_log.cc
     src/remapper_single.cc
     src/crc.cc
@@ -165,6 +176,7 @@ target_link_libraries(remapper
 pico_set_binary_type(remapper copy_to_ram)
 pico_add_linker_script_override_path(remapper ${CMAKE_CURRENT_LIST_DIR}/linker_single FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper)
+add_memory_checks(remapper)
 add_config_proto(remapper SINGLE)
 add_hardware_config(remapper)
 pico_add_extra_outputs(remapper)
@@ -175,6 +187,7 @@ add_executable(remapper_dual_a
     src/our_gpio.cc
     src/remapper.cc
     src/scratch.cc
+    src/malloc_guard.cc
     src/message_log.cc
     src/remapper_dual_a.cc
     src/crc.cc
@@ -207,6 +220,7 @@ target_link_libraries(remapper_dual_a
     pico_unique_id
 )
 add_fault_led(remapper_dual_a)
+add_memory_checks(remapper_dual_a)
 add_config_proto(remapper_dual_a DUAL)
 pico_add_extra_outputs(remapper_dual_a)
 
@@ -245,6 +259,7 @@ add_executable(remapper_serial
     src/our_gpio.cc
     src/remapper.cc
     src/scratch.cc
+    src/malloc_guard.cc
     src/message_log.cc
     src/remapper_serial.cc
     src/crc.cc
@@ -272,6 +287,7 @@ target_link_libraries(remapper_serial
     tinyusb_board
 )
 add_fault_led(remapper_serial)
+add_memory_checks(remapper_serial)
 add_config_proto(remapper_serial SERIAL)
 pico_add_extra_outputs(remapper_serial)
 
@@ -314,6 +330,7 @@ add_executable(remapper_bt
     src/main_bt_usb.cc
     src/remapper.cc
     src/scratch.cc
+    src/malloc_guard.cc
     src/message_log.cc
     src/crc.cc
     src/descriptor_parser.cc
@@ -374,6 +391,7 @@ target_link_libraries(remapper_bt
 pico_set_binary_type(remapper_bt copy_to_ram)
 pico_add_linker_script_override_path(remapper_bt ${CMAKE_CURRENT_LIST_DIR}/linker_bt FILES section_copy_to_ram_rodata.incl)
 add_fault_led(remapper_bt)
+add_memory_checks(remapper_bt)
 add_config_proto(remapper_bt BLUETOOTH)
 pico_add_extra_outputs(remapper_bt)
 

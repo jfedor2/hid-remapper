@@ -1768,6 +1768,9 @@ bool set_mapping_from_config() {
 
     sources_list.release();
     printf("Config tables: %u of %u bytes; this rebuild used up to %u of the scratch area's %u bytes.\n", (unsigned) derived_arena.bytes_used(), (unsigned) sizeof(derived_buffer), (unsigned) scratch_high_water(), (unsigned) scratch_size());
+#ifdef MEMORY_CHECKS
+    log_message(LogType::GENERAL, "Config tables: %u of %u bytes, scratch used up to %u of %u", (unsigned) derived_arena.bytes_used(), (unsigned) sizeof(derived_buffer), (unsigned) scratch_high_water(), (unsigned) scratch_size());
+#endif
 
     set_gpio_inout_masks(gpio_in_mask_, gpio_out_mask_);
     update_their_descriptor_derivates();
@@ -3926,6 +3929,9 @@ void update_their_descriptor_derivates() {
         kept_bytes += piece.size;
     }
     printf("Devices' tables: %u bytes; this rebuild used up to %u of the scratch area's %u bytes.\n", (unsigned) kept_bytes, (unsigned) scratch_high_water(), (unsigned) scratch_size());
+#ifdef MEMORY_CHECKS
+    log_message(LogType::GENERAL, "Devices' tables: %u bytes, scratch used up to %u of %u", (unsigned) kept_bytes, (unsigned) scratch_high_water(), (unsigned) scratch_size());
+#endif
     for (auto& rev_map : reverse_mapping) {
         if (rev_map.ndevice_usages > 0) {
             rev_map.first_device_usage = device_out_usages.data() + (rev_map.first_device_usage - (out_usage_def_t*) old_device_out_usages);

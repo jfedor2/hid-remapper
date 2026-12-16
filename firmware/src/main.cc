@@ -33,6 +33,7 @@
 #include "message_log.h"
 #include "our_descriptor.h"
 #include "our_gpio.h"
+#include "malloc_guard.h"
 #include "platform.h"
 #include "remapper.h"
 #include "tick.h"
@@ -221,7 +222,9 @@ int main() {
 
     next_print = time_us_64() + 1000000;
 
+    malloc_guard_arm();
     while (true) {
+        malloc_guard_report();
         bool tick;
         bool new_report;
         read_report(&new_report, &tick);

@@ -31,6 +31,7 @@
 #include "git_describe.h"
 #include "globals.h"
 #include "message_log.h"
+#include "malloc_guard.h"
 #include "our_descriptor.h"
 #include "platform.h"
 #include "remapper.h"
@@ -1372,7 +1373,9 @@ int main() {
     bool process_pending = false;
     bool get_report_response_pending = false;
 
+    malloc_guard_arm();
     while (true) {
+        malloc_guard_report();
         if (!process_pending && !k_msgq_get(&report_q, &incoming_report, K_NO_WAIT)) {
             handle_received_report(incoming_report.data, incoming_report.len, (uint16_t) incoming_report.interface, incoming_report.report_id);
             process_pending = true;

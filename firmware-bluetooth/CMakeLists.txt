@@ -53,6 +53,13 @@ target_compile_definitions(app PRIVATE
     SCRATCH_BYTES=12288
 )
 
+# -DMEMORY_CHECKS=ON: report anything allocated once the main loop runs (malloc_guard.cc).
+option(MEMORY_CHECKS "Report allocations after boot" OFF)
+if(MEMORY_CHECKS)
+    target_compile_definitions(app PRIVATE MEMORY_CHECKS)
+    zephyr_ld_options(-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=aligned_alloc)
+endif()
+
 target_include_directories(app PRIVATE ${REMAPPER_SRC} ${CONFIG_PROTO_GEN_DIR} ${NANOPB_PATH} ${GIT_DESCRIBE_DIR})
 
 target_sources(app PRIVATE
@@ -71,6 +78,7 @@ target_sources(app PRIVATE
     ${REMAPPER_SRC}/quirks.cc
     ${REMAPPER_SRC}/remapper.cc
     ${REMAPPER_SRC}/scratch.cc
+    ${REMAPPER_SRC}/malloc_guard.cc
     ${REMAPPER_SRC}/message_log.cc
     ${REMAPPER_SRC}/ps_auth.cc
     ${CONFIG_PROTO_GEN_DIR}/config.pb.c
