@@ -1,6 +1,7 @@
 #ifndef _REMAPPER_H_
 #define _REMAPPER_H_
 
+#include "fixed_containers.h"
 #include "types.h"
 
 #define OUR_OUT_INTERFACE 0xFFFF
@@ -19,7 +20,11 @@
 typedef bool (*send_report_t)(uint8_t interface, const uint8_t* report_with_id, uint8_t len);
 
 void set_mapping_from_config();
-std::vector<connected_device_t> get_connected_devices();
+// Devices (USB devices with HID or MIDI interfaces, Bluetooth devices) that we keep track of.
+// More than that are used, but not listed or logged.
+#define MAX_CONNECTED_DEVICES 24
+typedef fixed_stack<connected_device_t, MAX_CONNECTED_DEVICES> connected_devices_t;
+connected_devices_t get_connected_devices();
 void handle_received_report(const uint8_t* report, int len, uint16_t interface, uint8_t external_report_id = 0);
 void do_handle_received_report(const uint8_t* report, int len, uint16_t interface, uint8_t external_report_id = 0);
 void handle_received_midi(uint8_t dev_addr, uint8_t* midi_msg);

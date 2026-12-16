@@ -258,8 +258,14 @@ struct midi_device_t {
     uint8_t dev_addr;
     uint16_t port;  // port_path()
 };
-std::vector<midi_device_t> midi_devices;
-std::unordered_map<uint64_t, int32_t*> midi_states;
+// More MIDI devices than there can be (CFG_TUH_MIDI) are ignored.
+#define MAX_MIDI_DEVICES 4
+fixed_stack<midi_device_t, MAX_MIDI_DEVICES> midi_devices;
+struct midi_state_t {
+    uint64_t key;
+    int32_t* state;
+};
+kept_array_t<midi_state_t> midi_states;  // sorted by key
 
 static int32_t accumulated[OUR_INPUTS_MAX];  // our_inputs[] -> relative movement, * 1000
 uint8_t layer_state_mask = 1;
@@ -274,6 +280,7 @@ static void forget_kept_tables() {
     range_states = {};
     rollover_usages = {};
     relative_usages = {};
+    midi_states = {};
     if (kept_on_heap != NULL) {
         ::operator delete(kept_on_heap);
         kept_on_heap = NULL;
@@ -385,9 +392,21 @@ uint16_t port_register = 0;  // port_path() the input state ops read from, set w
 
 uint64_t frame_counter = 0;
 
-std::unordered_map<uint16_t, uint16_t> interface_ports;  // dev_addr << 8 | instance -> port_path()
-std::unordered_map<uint8_t, uint16_t> device_ports;      // dev_addr -> port_path() without the interface
-std::unordered_map<uint8_t, std::pair<uint16_t, uint16_t>> device_vid_pid;  // dev_addr -> (vid, pid)
+// Devices we know about, for the list of connected devices and the log. port is the
+// port path without the interface.
+static fixed_stack<connected_device_t, MAX_CONNECTED_DEVICES> devices;
+
+static connected_device_t* find_device(uint8_t dev_addr) {
+    for (auto& device : devices) {
+        if (device.dev_addr == dev_addr) {
+            return &device;
+        }
+    }
+    return NULL;
+}
+
+// Logs it if it's new. Returns false if there's no room.
+static bool add_device(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint16_t port);
 
 uint8_t dpad_state = 0;
 
@@ -1182,7 +1201,6 @@ void set_mapping_from_config() {
     nfree_state_slots = 0;
     input_lists.clear();
     ninput_refs = 0;
-    midi_states.clear();
     // The device interfaces' states go too, update_their_descriptor_derivates() makes new ones.
     forget_kept_tables();
     scratch_drop_kept(NULL, NULL);
@@ -1642,8 +1660,8 @@ static bool any_device_on(uint16_t port) {
     if (port == 0) {
         return true;
     }
-    for (auto const& [interface, interface_port] : interface_ports) {
-        if (port_path_matches(port, interface_port)) {
+    for (auto const& info : interfaces) {
+        if (info.used && port_path_matches(port, info.port)) {
             return true;
         }
     }
@@ -2717,7 +2735,10 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
     my_mutex_enter(MutexId::THEIR_USAGES);
 
     uint8_t report_id = 0;
-    if (has_report_id_theirs[interface]) {
+    const interface_info_t* info = find_interface(interface);
+    // The host's reports to us don't come from a device, there's no interface_info_t for them.
+    bool has_report_id = (info != NULL) ? info->has_report_id : ((interface == OUR_OUT_INTERFACE) && our_out_has_report_id);
+    if (has_report_id) {
         if (external_report_id != 0) {
             report_id = external_report_id;
         } else {
@@ -2727,9 +2748,8 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
         }
     }
 
-    uint8_t interface_idx = interface_index[interface];
-    auto port_search = interface_ports.find(interface);
-    uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
+    uint8_t interface_idx = (info != NULL) ? (info - interfaces) : 0;
+    uint16_t port = (info != NULL) ? info->port : 0;
 
     const report_inputs_t* inputs = find_report_inputs(interface, report_id);
     if ((inputs != NULL) && !is_rollover(report, len, *inputs)) {
@@ -2802,9 +2822,10 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
 }
 
 static void set_midi_input_state(uint8_t dev_addr, uint32_t usage, bool raw, int32_t value) {
-    auto search = midi_states.find(interface_state_key(midi_interface(dev_addr), usage, raw));
-    if (search != midi_states.end()) {
-        *(search->second) = value;
+    uint64_t key = interface_state_key(midi_interface(dev_addr), usage, raw);
+    auto search = std::lower_bound(midi_states.begin(), midi_states.end(), key, [](const midi_state_t& a, uint64_t key) { return a.key < key; });
+    if ((search != midi_states.end()) && (search->key == key)) {
+        *(search->state) = value;
     }
 }
 
@@ -3043,6 +3064,7 @@ void update_their_descriptor_derivates() {
     scratch_array<usage_def_t> new_rollover_usages;
     scratch_array<int32_t*> new_relative_usages;
     scratch_array<out_usage_def_t> new_device_out_usages;
+    scratch_array<midi_state_t> new_midi_states;
 
     // Which inputs (numbered in the order we go through them) get a scaled state and which
     // a raw one, and for array ranges whether any of their usages are used.
@@ -3113,8 +3135,8 @@ void update_their_descriptor_derivates() {
 
     for (auto itf = device_interfaces_begin(); itf != device_interfaces_end(); itf++) {
         uint16_t interface = itf->interface;
-        auto port_search = interface_ports.find(interface);
-        find_ports((port_search != interface_ports.end()) ? port_search->second : 0);
+        const interface_info_t* info = find_interface(interface);
+        find_ports((info != NULL) ? info->port : 0);
         for (auto const& input : device_inputs(interface)) {
             uint16_t k = ninputs++;
             uint32_t usage = input.usage;
@@ -3396,14 +3418,23 @@ void update_their_descriptor_derivates() {
         return std::tie(a.interface, a.report_id) < std::tie(b.interface, b.report_id);
     });
 
-    midi_states.clear();
+    auto is_midi_key = [](uint64_t key) {
+        uint16_t interface = key >> 33;  // see interface_state_key()
+        return (interface != OUR_OUT_INTERFACE) && (interface == midi_interface(interface >> 8));
+    };
+    size_t nmidi_states = 0;
+    for (auto const& ref : refs) {
+        nmidi_states += is_midi_key(key_slot_key(ref.key_slot));
+    }
+    new_midi_states.reserve(nmidi_states);
     for (auto const& ref : refs) {
         uint64_t key = key_slot_key(ref.key_slot);
-        uint16_t interface = key >> 33;  // see interface_state_key()
-        if ((interface != OUR_OUT_INTERFACE) && (interface == midi_interface(interface >> 8))) {
-            midi_states[key] = input_state + key_slot_slot(ref.key_slot);
+        if (is_midi_key(key)) {
+            new_midi_states.push_back({ .key = key, .state = input_state + key_slot_slot(ref.key_slot) });
         }
     }
+    std::sort(new_midi_states.begin(), new_midi_states.end(), [](const midi_state_t& a, const midi_state_t& b) { return a.key < b.key; });
+    new_midi_states.set_end(std::unique(new_midi_states.begin(), new_midi_states.end(), [](const midi_state_t& a, const midi_state_t& b) { return a.key == b.key; }));
 
     for (auto& [key, list] : input_lists) {
         if (is_own_input(key) && (list.count == 1)) {
@@ -3501,8 +3532,8 @@ void update_their_descriptor_derivates() {
             return false;
         }
         for (auto dev_addr_int_rep_id : search->second) {
-            auto port_search = interface_ports.find(dev_addr_int_rep_id >> 16);
-            uint16_t port = (port_search != interface_ports.end()) ? port_search->second : 0;
+            const interface_info_t* info = find_interface(dev_addr_int_rep_id >> 16);
+            uint16_t port = (info != NULL) ? info->port : 0;
             auto const& our_usage2 = their_out_usages[dev_addr_int_rep_id >> 16][dev_addr_int_rep_id & 0xFFFF][rev_map.target];
             // A target without a top-level collection goes to any device's output.
             if (port_path_matches(rev_map.target_port, port) &&
@@ -3544,6 +3575,7 @@ void update_their_descriptor_derivates() {
         new_rollover_usages.piece(),
         new_relative_usages.piece(),
         new_device_out_usages.piece(),
+        new_midi_states.piece(),
     };
     uint8_t* old_device_out_usages = (uint8_t*) new_device_out_usages.data();
     bool in_scratch = scratch_keep(pieces, sizeof(pieces) / sizeof(pieces[0]));
@@ -3579,6 +3611,7 @@ void update_their_descriptor_derivates() {
     keep(rollover_usages, new_rollover_usages, pieces[3]);
     keep(relative_usages, new_relative_usages, pieces[4]);
     keep(device_out_usages, new_device_out_usages, pieces[5]);
+    keep(midi_states, new_midi_states, pieces[6]);
     for (auto& rev_map : reverse_mapping) {
         if (rev_map.ndevice_usages > 0) {
             rev_map.first_device_usage = device_out_usages.data() + (rev_map.first_device_usage - (out_usage_def_t*) old_device_out_usages);
@@ -3598,7 +3631,7 @@ void parse_our_descriptor() {
     nour_input_order = 0;
     our_usages_rle.clear();
     device_inputs_erase(OUR_OUT_INTERFACE);
-    has_report_id_theirs.erase(OUR_OUT_INTERFACE);
+    our_out_has_report_id = false;
     our_tlcs = 0;
     our_array_range_usages.clear();
     have_dpad = false;
@@ -3622,7 +3655,7 @@ void parse_our_descriptor() {
         our_usages,
         our_out_usages,
         our_feature_usages,
-        has_report_id_theirs[OUR_OUT_INTERFACE],
+        our_out_has_report_id,
         descriptor, descriptor_length);
     device_inputs_set(OUR_OUT_INTERFACE, our_out_usages);
     our_out_usages.clear();
@@ -3728,70 +3761,72 @@ static void log_device(const char* what, uint16_t vid, uint16_t pid, uint16_t po
     log_message(LogType::GENERAL, "Device %s: %04x:%04x on port %d.%d.%d", what, vid, pid, port >> 12, (port >> 8) & 0x0F, (port >> 4) & 0x0F);
 }
 
-void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, uint16_t port) {
-    if (device_vid_pid.find(interface >> 8) == device_vid_pid.end()) {
+static bool add_device(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint16_t port) {
+    connected_device_t* device = find_device(dev_addr);
+    if (device == NULL) {
         log_device("connected", vid, pid, port);
+        if (!devices.push_back({ .dev_addr = dev_addr })) {
+            return false;
+        }
+        device = &devices.back();
     }
-    interface_ports[interface] = port;
-    device_ports[interface >> 8] = port & 0xFFF0;
-    device_vid_pid[interface >> 8] = { vid, pid };
+    device->port = port & 0xFFF0;
+    device->vid = vid;
+    device->pid = pid;
+    return true;
+}
+
+void device_connected_callback(uint16_t interface, uint16_t vid, uint16_t pid, uint16_t port) {
+    add_device(interface >> 8, vid, pid, port);
+    interface_info_t* info = add_interface(interface);
+    if (info != NULL) {
+        info->port = port;
+    }
     if (our_descriptor->device_connected != nullptr) {
         our_descriptor->device_connected(interface, vid, pid);
     }
 }
 
 void device_disconnected_callback(uint8_t dev_addr) {
-    auto search = device_vid_pid.find(dev_addr);
-    if (search != device_vid_pid.end()) {
-        log_device("disconnected", search->second.first, search->second.second, device_ports[dev_addr]);
+    connected_device_t* device = find_device(dev_addr);
+    if (device != NULL) {
+        log_device("disconnected", device->vid, device->pid, device->port);
+        *device = devices.back();
+        devices.pop_back();
     }
     if (our_descriptor->device_disconnected != nullptr) {
         our_descriptor->device_disconnected(dev_addr);
     }
     clear_descriptor_data(dev_addr);
-    for (auto it = interface_ports.begin(); it != interface_ports.end();) {
-        it = ((it->first >> 8) == dev_addr) ? interface_ports.erase(it) : std::next(it);
-    }
-    device_ports.erase(dev_addr);
-    device_vid_pid.erase(dev_addr);
 }
 
 void midi_device_connected(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint16_t port) {
-    if (device_vid_pid.find(dev_addr) == device_vid_pid.end()) {
-        log_device("connected", vid, pid, port);
-    }
-    device_ports[dev_addr] = port & 0xFFF0;
-    device_vid_pid[dev_addr] = { vid, pid };
+    add_device(dev_addr, vid, pid, port);
     midi_device_disconnected(dev_addr);  // in case we didn't hear about it
-    midi_devices.push_back({ .dev_addr = dev_addr, .port = port });
+    if (!midi_devices.push_back({ .dev_addr = dev_addr, .port = port })) {
+        log_message(LogType::GENERAL, "Too many MIDI devices, %04x:%04x ignored", vid, pid);
+        return;
+    }
     their_descriptor_updated = true;
 }
 
 void midi_device_disconnected(uint8_t dev_addr) {
     for (auto it = midi_devices.begin(); it != midi_devices.end(); it++) {
         if (it->dev_addr == dev_addr) {
-            midi_devices.erase(it);
+            std::copy(it + 1, midi_devices.end(), it);
+            midi_devices.pop_back();
             their_descriptor_updated = true;
             break;
         }
     }
 }
 
-std::vector<connected_device_t> get_connected_devices() {
-    std::vector<connected_device_t> devices;
-    for (auto const& [dev_addr, vid_pid] : device_vid_pid) {
-        auto search = device_ports.find(dev_addr);
-        devices.push_back((connected_device_t){
-            .dev_addr = dev_addr,
-            .port = (search != device_ports.end()) ? search->second : (uint16_t) 0,
-            .vid = vid_pid.first,
-            .pid = vid_pid.second,
-        });
-    }
-    std::sort(devices.begin(), devices.end(), [](auto const& a, auto const& b) {
+connected_devices_t get_connected_devices() {
+    connected_devices_t sorted = devices;
+    std::sort(sorted.begin(), sorted.end(), [](auto const& a, auto const& b) {
         return (a.port != b.port) ? (a.port < b.port) : (a.dev_addr < b.dev_addr);
     });
-    return devices;
+    return sorted;
 }
 
 uint16_t handle_get_report0(uint8_t report_id, uint8_t* buffer, uint16_t reqlen) {

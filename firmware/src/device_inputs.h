@@ -55,6 +55,24 @@ struct device_interface_t {
     uint16_t count;
 };
 
+// The device interfaces we know about (interface is dev_addr << 8 | instance). An entry's
+// index is the interface's number for the monitor's bit masks. Interfaces that don't fit
+// are ignored.
+#define MAX_INTERFACES 32
+struct interface_info_t {
+    uint16_t interface;
+    uint16_t port;  // port_path(), 0 until device_connected_callback()
+    bool used;
+    bool has_report_id;
+};
+extern interface_info_t interfaces[MAX_INTERFACES];
+// NULL if we don't know it.
+interface_info_t* find_interface(uint16_t interface);
+// Finds it or adds it. NULL if there's no room.
+interface_info_t* add_interface(uint16_t interface);
+// Whether our own descriptor's reports have IDs (OUR_OUT_INTERFACE isn't in interfaces).
+extern bool our_out_has_report_id;
+
 usage_def_t unpack_input(const packed_input_t& input);
 // Packs the inputs into an array, sorted by report ID and usage. Returns how many didn't fit.
 uint32_t pack_inputs(packed_input_t* inputs, uint16_t room, const std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& usage_map, uint16_t* npacked);

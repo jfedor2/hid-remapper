@@ -64,20 +64,31 @@ void mark_usage(
         });
 }
 
-void assign_interface_index(uint16_t interface) {
-    if (interface_index.count(interface)) {
-        return;
+interface_info_t interfaces[MAX_INTERFACES];
+bool our_out_has_report_id = false;
+
+interface_info_t* find_interface(uint16_t interface) {
+    for (auto& info : interfaces) {
+        if (info.used && (info.interface == interface)) {
+            return &info;
+        }
     }
+    return NULL;
+}
 
-    uint8_t i = 0;
-    while (i < 31 && ((1 << i) & interface_index_in_use)) {
-        i++;
+interface_info_t* add_interface(uint16_t interface) {
+    interface_info_t* found = find_interface(interface);
+    if (found != NULL) {
+        return found;
     }
-
-    // if we have more than 32 interfaces, they end up sharing bit 31
-
-    interface_index[interface] = i;
-    interface_index_in_use |= 1 << i;
+    for (auto& info : interfaces) {
+        if (!info.used) {
+            info = { .interface = interface, .port = 0, .used = true, .has_report_id = false };
+            return &info;
+        }
+    }
+    log_message(LogType::GENERAL, "Too many interfaces, %04x ignored", interface);
+    return NULL;
 }
 
 static void add_synthetic_dpad_usages(std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>>& report_id_usage_map) {
@@ -251,16 +262,20 @@ uint32_t device_inputs_set(uint16_t interface, const std::unordered_map<uint8_t,
 
 void parse_descriptor(uint16_t vendor_id, uint16_t product_id, const uint8_t* report_descriptor, int len, uint16_t interface, uint8_t itf_num) {
     my_mutex_enter(MutexId::THEIR_USAGES);
+    interface_info_t* info = add_interface(interface);
+    if (info == NULL) {
+        my_mutex_exit(MutexId::THEIR_USAGES);
+        return;
+    }
     std::unordered_map<uint8_t, std::unordered_map<uint32_t, usage_def_t>> usage_map;
     auto their_report_sizes_map = parse_descriptor(
         usage_map,
         their_out_usages[interface],
         their_feature_usages[interface],
-        has_report_id_theirs[interface],
+        info->has_report_id,
         report_descriptor,
         len);
     apply_quirks(vendor_id, product_id, usage_map, report_descriptor, len, itf_num);
-    assign_interface_index(interface);
     add_synthetic_dpad_usages(usage_map);
     uint32_t dropped = device_inputs_set(interface, usage_map);
     if (dropped > 0) {
@@ -793,18 +808,10 @@ bool validate_custom_descriptor(const uint8_t* descriptor, int len) {
 void clear_descriptor_data(uint8_t dev_addr) {
     my_mutex_enter(MutexId::THEIR_USAGES);
 
-    for (auto it = has_report_id_theirs.cbegin(); it != has_report_id_theirs.cend();) {
-        uint16_t dev_addr_interface = it->first;
-        if ((dev_addr_interface != OUR_OUT_INTERFACE) && (dev_addr_interface >> 8 == dev_addr)) {
-            auto index_search = interface_index.find(dev_addr_interface);
-            if (index_search != interface_index.end()) {
-                interface_index_in_use &= ~(1 << index_search->second);
-                interface_index.erase(index_search);
-            }
-            device_inputs_erase(dev_addr_interface);
-            it = has_report_id_theirs.erase(it);
-        } else {
-            it++;
+    for (auto& info : interfaces) {
+        if (info.used && ((info.interface >> 8) == dev_addr)) {
+            device_inputs_erase(info.interface);
+            info.used = false;
         }
     }
 

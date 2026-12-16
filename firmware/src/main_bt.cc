@@ -165,10 +165,8 @@ uint32_t get_gpio_valid_pins_mask() {
 static uint16_t device_cid[MAX_DEVICES];     // 0 == slot free
 static bd_addr_t device_addr[MAX_DEVICES];
 // hid_host delivers reports before the HID descriptor on incoming (reconnect)
-// connections. Feeding those into handle_received_report() poisons the shared
-// interface_index map (operator[] inserts interface->0), so different devices
-// end up sharing interface_idx 0 and their input states collide. Only process
-// a device's reports once parse_descriptor() has run for it.
+// connections. Until parse_descriptor() has run for a device we don't know how
+// to read its reports, so only process them after that.
 static bool device_ready[MAX_DEVICES];
 
 static int index_for_cid(uint16_t cid, bool allocate) {
