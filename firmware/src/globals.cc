@@ -21,11 +21,13 @@ uint8_t boot_protocol = BOOT_PROTOCOL_KEYBOARD;
 bool ignore_auth_dev_inputs = false;
 uint8_t gpio_output_mode = 0;
 bool normalize_gamepad_inputs = true;
+bool force_high_resolution_scroll = false;
 bool lock_configuration = false;
 bool config_interface_enabled = true;
 
 
 uint8_t resolution_multiplier = 0;
+bool resolution_multiplier_from_host = false;
 
 
 

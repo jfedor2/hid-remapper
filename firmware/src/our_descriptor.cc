@@ -541,6 +541,7 @@ const uint32_t xac_compat_passthrough_map[][2] = {
 void kb_mouse_handle_set_report(uint8_t report_id, const uint8_t* buffer, uint16_t reqlen) {
     if (report_id == REPORT_ID_MULTIPLIER && reqlen >= 1) {
         memcpy(&resolution_multiplier, buffer, 1);
+        resolution_multiplier_from_host = true;
     } else if ((boot_protocol_active && (our_boot_protocol == BOOT_PROTOCOL_KEYBOARD)) || (report_id == REPORT_ID_LEDS)) {
         handle_received_report(buffer, reqlen, OUR_OUT_INTERFACE, report_id);
     }

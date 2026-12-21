@@ -28,11 +28,13 @@ extern uint8_t boot_protocol;  // the setting, BootProtocol
 extern bool ignore_auth_dev_inputs;
 extern uint8_t gpio_output_mode;
 extern bool normalize_gamepad_inputs;
+extern bool force_high_resolution_scroll;
 extern bool lock_configuration;  // the setting
 extern bool config_interface_enabled;  // decided at boot
 
 
 extern uint8_t resolution_multiplier;
+extern bool resolution_multiplier_from_host;  // the host has set it since the last USB reset
 
 #define NLAYERS 4
 

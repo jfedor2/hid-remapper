@@ -54,6 +54,7 @@ struct staged_config_t {
     uint8_t gpio_output_mode = 0;
     bool normalize_gamepad_inputs = true;
     bool lock_configuration = false;
+    bool force_high_resolution_scroll = false;
     const uint8_t* custom_descriptor = nullptr;  // in the message
     uint16_t custom_descriptor_length = 0;
     uint16_t custom_vendor_id = 0;
@@ -360,6 +361,9 @@ static ApplyConfigResult decode_config(const uint8_t* data, uint32_t len, staged
     if (c.has_normalize_gamepad_inputs) {
         staged.normalize_gamepad_inputs = c.normalize_gamepad_inputs;
     }
+    if (c.has_force_high_resolution_scroll) {
+        staged.force_high_resolution_scroll = c.force_high_resolution_scroll;
+    }
     if (c.has_lock_configuration) {
         staged.lock_configuration = c.lock_configuration;
     }
@@ -427,6 +431,10 @@ ApplyConfigResult apply_config_pb(const uint8_t* data, uint32_t len, bool at_boo
     ignore_auth_dev_inputs = staged.ignore_auth_dev_inputs;
     gpio_output_mode = staged.gpio_output_mode;
     normalize_gamepad_inputs = staged.normalize_gamepad_inputs;
+    force_high_resolution_scroll = staged.force_high_resolution_scroll;
+    if (!at_boot) {
+        update_resolution_multiplier();
+    }
     // Takes effect after a restart (see config_pb_init()).
     lock_configuration = staged.lock_configuration;
     custom_vendor_id = staged.custom_vendor_id;
@@ -719,6 +727,8 @@ static void fill_config_message(hid_remapper_Config* c) {
     c->normalize_gamepad_inputs = normalize_gamepad_inputs;
     c->has_lock_configuration = true;
     c->lock_configuration = lock_configuration;
+    c->has_force_high_resolution_scroll = true;
+    c->force_high_resolution_scroll = force_high_resolution_scroll;
     c->custom_descriptor.funcs.encode = encode_custom_descriptor;
     if (custom_vendor_id != 0) {
         c->has_custom_vendor_id = true;

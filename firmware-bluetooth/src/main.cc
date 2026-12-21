@@ -1097,6 +1097,10 @@ static void usbd_msg_cb(struct usbd_context* const ctx, const struct usbd_msg* m
             atomic_clear_bit(vbus_events, VBUS_READY_BIT);
             atomic_set_bit(vbus_events, VBUS_REMOVED_BIT);
             break;
+        case USBD_MSG_CONFIGURATION:
+            // The host starts over (like tud_mount_cb() on the RP2040).
+            reset_resolution_multiplier();
+            break;
         default:
             break;
     }

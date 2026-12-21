@@ -11,6 +11,9 @@
 
 #define REPORT_ID_LEDS 98
 #define REPORT_ID_MULTIPLIER 99
+// In the resolution multiplier feature report: high resolution vertical and horizontal scrolling.
+#define V_RESOLUTION_BITMASK (1 << 0)
+#define H_RESOLUTION_BITMASK (1 << 2)
 #define REPORT_ID_CONFIG 100
 #define REPORT_ID_MONITOR 101
 #define REPORT_ID_LOG 102

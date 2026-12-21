@@ -727,9 +727,23 @@ bool load_config(const uint8_t* persisted_config) {
     return true;
 }
 
+// Until the host sets the resolution multiplier, it's low resolution scrolling, or high
+// with the setting.
+static uint8_t default_resolution_multiplier() {
+    return force_high_resolution_scroll ? (V_RESOLUTION_BITMASK | H_RESOLUTION_BITMASK) : 0;
+}
+
+// On reboots and USB resets: the host starts over.
 void reset_resolution_multiplier() {
-    // reset hi-res scroll on reboots
-    resolution_multiplier = 0;
+    resolution_multiplier_from_host = false;
+    resolution_multiplier = default_resolution_multiplier();
+}
+
+// When the setting changes: unless the host has set the multiplier, what we default to now.
+void update_resolution_multiplier() {
+    if (!resolution_multiplier_from_host) {
+        resolution_multiplier = default_resolution_multiplier();
+    }
 }
 
 uint16_t handle_get_report1(uint8_t report_id, uint8_t* buffer, uint16_t reqlen) {

@@ -155,6 +155,7 @@ let config = {
     'gpio_output_mode': 0,
     'input_labels': 0,
     'normalize_gamepad_inputs': true,
+    'force_high_resolution_scroll': false,
     'lock_configuration': false,
     'custom_descriptor': '',
     'custom_vendor_id': '0x0000',
@@ -224,6 +225,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("input_labels_dropdown").addEventListener("change", input_labels_onchange("input_labels_dropdown"));
     document.getElementById("ignore_auth_dev_inputs_checkbox").addEventListener("change", ignore_auth_dev_inputs_onchange);
     document.getElementById("normalize_gamepad_inputs_checkbox").addEventListener("change", normalize_gamepad_inputs_onchange);
+    document.getElementById("force_high_resolution_scroll_checkbox").addEventListener("change", force_high_resolution_scroll_onchange);
     document.getElementById("lock_configuration_checkbox").addEventListener("change", lock_configuration_onchange);
 
     document.getElementById("nav-actions-tab").addEventListener("shown.bs.tab", scroll_log_to_bottom);
@@ -501,6 +503,7 @@ function config_from_pb(c, pb) {
         'gpio_output_mode': optional_field(c, 'gpio_output_mode', 0),
         'input_labels': config['input_labels'],  // a UI setting, not stored on the device
         'normalize_gamepad_inputs': optional_field(c, 'normalize_gamepad_inputs', true),
+        'force_high_resolution_scroll': optional_field(c, 'force_high_resolution_scroll', false),
         'lock_configuration': optional_field(c, 'lock_configuration', false),
         'custom_descriptor': format_descriptor(c.custom_descriptor),
         'custom_vendor_id': hex(optional_field(c, 'custom_vendor_id', 0), 4),
@@ -627,6 +630,7 @@ function config_to_pb(cfg) {
         'ignore_auth_dev_inputs': cfg['ignore_auth_dev_inputs'],
         'gpio_output_mode': cfg['gpio_output_mode'],
         'normalize_gamepad_inputs': cfg['normalize_gamepad_inputs'],
+        'force_high_resolution_scroll': cfg['force_high_resolution_scroll'] ?? false,
         'lock_configuration': cfg['lock_configuration'] ?? false,
         'custom_descriptor': Uint8Array.from(parse_descriptor_text(cfg['custom_descriptor'] ?? '')),
         'custom_vendor_id': parseInt(cfg['custom_vendor_id'] ?? '0', 16),
@@ -677,6 +681,7 @@ function set_config_ui_state() {
     document.getElementById('gpio_output_mode_dropdown').value = config['gpio_output_mode'];
     document.getElementById('input_labels_dropdown').value = config['input_labels'];
     document.getElementById('normalize_gamepad_inputs_checkbox').checked = config['normalize_gamepad_inputs'];
+    document.getElementById('force_high_resolution_scroll_checkbox').checked = config['force_high_resolution_scroll'] ?? false;
     document.getElementById('lock_configuration_checkbox').checked = config['lock_configuration'] ?? false;
     update_lock_configuration_warning();
     document.getElementById('custom_descriptor_settings').classList.toggle('d-none', config['our_descriptor_number'] != CUSTOM_DESCRIPTOR_NUMBER);
@@ -1846,6 +1851,10 @@ function update_lock_configuration_warning() {
 
 function normalize_gamepad_inputs_onchange() {
     config['normalize_gamepad_inputs'] = document.getElementById("normalize_gamepad_inputs_checkbox").checked;
+}
+
+function force_high_resolution_scroll_onchange() {
+    config['force_high_resolution_scroll'] = document.getElementById("force_high_resolution_scroll_checkbox").checked;
 }
 
 // Items in macros are usages, with "=" and a value if it's not 1.

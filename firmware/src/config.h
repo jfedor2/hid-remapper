@@ -11,5 +11,6 @@ uint16_t handle_get_report1(uint8_t report_id, uint8_t* buffer, uint16_t reqlen)
 void handle_set_report1(uint8_t report_id, uint8_t const* buffer, uint16_t bufsize);
 
 void reset_resolution_multiplier();
+void update_resolution_multiplier();
 
 #endif

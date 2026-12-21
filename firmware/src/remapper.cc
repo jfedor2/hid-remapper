@@ -23,8 +23,6 @@
 #define MAX_REPORT_SIZE 64
 
 
-const uint8_t V_RESOLUTION_BITMASK = (1 << 0);
-const uint8_t H_RESOLUTION_BITMASK = (1 << 2);
 const uint32_t V_SCROLL_USAGE = 0x00010038;
 const uint32_t H_SCROLL_USAGE = 0x000C0238;
 

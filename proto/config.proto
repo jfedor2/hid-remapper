@@ -56,6 +56,13 @@ message Config {
     // keyboard's or boot mouse's reports, from the same mappings. Takes effect after a
     // reboot, like our_descriptor_number. Absent = boot keyboard.
     optional uint32 boot_protocol = 20;
+
+    // High resolution scrolling from the start, rather than only once the host turns it on
+    // (Windows sometimes doesn't after a restart or wakeup, but treats the scroll wheel as
+    // if it had). Applies when we connect and after each USB reset; a host that does set
+    // the resolution multiplier still decides. Applies to every device type, so a custom
+    // descriptor's scroll wheel had better have the resolution multiplier. Absent = off.
+    optional bool force_high_resolution_scroll = 21;
 }
 
 message Mapping {
