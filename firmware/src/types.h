@@ -199,8 +199,6 @@ struct map_source_t {
     // What the mapping reads: the input itself, its tap or hold state,
     // or for sticky mappings the sticky state (one bit per layer).
     const input_list_t* input;
-    int32_t accumulated_scroll;
-    uint64_t last_scroll_timestamp;  // XXX we can make this 32 or less bits
 };
 
 struct out_usage_def_t {

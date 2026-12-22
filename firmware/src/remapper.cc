@@ -481,24 +481,30 @@ static bool add_device(uint8_t dev_addr, uint16_t vid, uint16_t pid, uint16_t po
 
 uint8_t dpad_state = 0;
 
-inline int32_t handle_scroll(map_source_t& map_source, uint32_t target_usage, int32_t movement, uint64_t now) {
+// Low resolution scrolling: what's left of the movement that hasn't made a whole tick yet,
+// from everything that scrolls on the axis.
+struct partial_scroll_t {
+    int32_t accumulated;
+    uint64_t last_movement;
+};
+static partial_scroll_t partial_scroll[2];  // vertical, horizontal
+
+inline int32_t handle_scroll(uint32_t target_usage, int32_t movement, uint64_t now) {
     // movement is always non-zero
-    int32_t ret = 0;
-    if (resolution_multiplier &
-        resolution_multiplier_masks[target_usage == H_SCROLL_USAGE]) {  // hi-res
-        ret = movement;
-    } else {  // lo-res
-        if ((map_source.accumulated_scroll != 0) &&
-            (now - map_source.last_scroll_timestamp > partial_scroll_timeout)) {
-            map_source.accumulated_scroll = 0;
-        }
-        map_source.last_scroll_timestamp = now;
-        map_source.accumulated_scroll += movement;
-        int ticks = map_source.accumulated_scroll / (1000 * RESOLUTION_MULTIPLIER);
-        map_source.accumulated_scroll -= ticks * (1000 * RESOLUTION_MULTIPLIER);
-        ret = ticks * 1000;
+    bool horizontal = (target_usage == H_SCROLL_USAGE);
+    if (resolution_multiplier & resolution_multiplier_masks[horizontal]) {  // hi-res
+        return movement;
     }
-    return ret;
+    // lo-res
+    partial_scroll_t& partial = partial_scroll[horizontal];
+    if (now - partial.last_movement > partial_scroll_timeout) {
+        partial.accumulated = 0;
+    }
+    partial.last_movement = now;
+    partial.accumulated += movement;
+    int ticks = partial.accumulated / (1000 * RESOLUTION_MULTIPLIER);
+    partial.accumulated -= ticks * (1000 * RESOLUTION_MULTIPLIER);
+    return ticks * 1000;
 }
 
 inline int8_t get_bit(const uint8_t* data, int len, uint16_t bitpos) {
@@ -2406,7 +2412,7 @@ static inline void write_target(const reverse_mapping_t& rev_map, int32_t value)
 static uint64_t frame_time;
 
 // What one source adds to a relative target in this frame.
-__attribute__((always_inline)) static inline void relative_source(map_source_t& map_source, uint32_t target, int32_t* accumulated_val) {
+__attribute__((always_inline)) static inline void relative_source(const map_source_t& map_source, uint32_t target, int32_t* accumulated_val) {
     if (!has_input(map_source.input)) {
         return;
     }
@@ -2430,7 +2436,7 @@ __attribute__((always_inline)) static inline void relative_source(map_source_t& 
     }
     if (value != 0) {
         if (target == V_SCROLL_USAGE || target == H_SCROLL_USAGE) {
-            *accumulated_val += handle_scroll(map_source, target, value * RESOLUTION_MULTIPLIER, frame_time);
+            *accumulated_val += handle_scroll(target, value * RESOLUTION_MULTIPLIER, frame_time);
         } else {
             *accumulated_val += value;
         }
