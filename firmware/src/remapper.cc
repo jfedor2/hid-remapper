@@ -4036,7 +4036,14 @@ void update_their_descriptor_derivates() {
 
     // The devices' outputs that a target goes to. Returns whether any device has it as an
     // output (then it doesn't go to our own report even if no device's port matches).
+    //
+    // Our own usages stay ours, even if a device has an output with the same usage (force
+    // feedback joysticks have X and Y in their output reports). To send to such an output,
+    // the target has to say which port the device is on.
     auto for_device_outputs = [](const reverse_mapping_t& rev_map, auto&& fn) -> bool {
+        if (rev_map.has_own_usage && (rev_map.target_tlc != 0) && (rev_map.target_port == 0)) {
+            return false;
+        }
         bool found = false;
         for (auto const& info : interfaces) {
             if (!info.used) {
@@ -4065,6 +4072,7 @@ void update_their_descriptor_derivates() {
     auto passthrough_rev_map = [](const passthrough_t& passthrough) {
         return (reverse_mapping_t){
             .target = passthrough.target,
+            .has_own_usage = (passthrough.flags & PASSTHROUGH_OWN_MASK) != PASSTHROUGH_OWN_NONE,
             .target_tlc = passthrough.target_tlc,
         };
     };
