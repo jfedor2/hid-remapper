@@ -228,7 +228,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("force_high_resolution_scroll_checkbox").addEventListener("change", force_high_resolution_scroll_onchange);
     document.getElementById("lock_configuration_checkbox").addEventListener("change", lock_configuration_onchange);
 
-    document.getElementById("nav-actions-tab").addEventListener("shown.bs.tab", scroll_log_to_bottom);
+    document.getElementById("nav-log-tab").addEventListener("shown.bs.tab", scroll_log_to_bottom);
     document.getElementById("nav-monitor-tab").addEventListener("shown.bs.tab", monitor_tab_shown);
     document.getElementById("nav-monitor-tab").addEventListener("hide.bs.tab", monitor_tab_hide);
 
