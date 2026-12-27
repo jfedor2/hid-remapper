@@ -58,6 +58,9 @@ public:
     // write (only possible after an unpersisted commit) and the caller has to
     // reload the persisted config.
     bool abort();
+    // Makes the persisted slot the running one again (no running config if
+    // there is none). The caller has to reload it.
+    void run_persisted();
 
     // Programs the header of the running slot if it isn't persisted yet.
     StorageResult persist_running();

@@ -1117,9 +1117,9 @@ int main() {
             suspended = false;
         }
         if (config_updated) {
-            set_mapping_from_config();
+            bool fits = set_mapping_from_config();
             config_updated = false;
-            config_pb_mappings_set();
+            config_pb_mappings_set(fits);
         }
         if (set_gpio_dir_pending && !suspended) {
             set_gpio_dir();

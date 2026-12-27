@@ -199,17 +199,22 @@ bool SlotPair::abort() {
     target_slot = -1;
 
     if (lost) {
-        running_slot = persisted_slot;
-        header_t header;
-        if ((persisted_slot >= 0) && read_header(persisted_slot, &header)) {
-            running_len = header.length;
-            running_crc32 = header.crc32;
-        } else {
-            running_slot = -1;
-        }
+        run_persisted();
     }
 
     return lost;
+}
+
+void SlotPair::run_persisted() {
+    target_slot = -1;
+    running_slot = persisted_slot;
+    header_t header;
+    if ((persisted_slot >= 0) && read_header(persisted_slot, &header)) {
+        running_len = header.length;
+        running_crc32 = header.crc32;
+    } else {
+        running_slot = -1;
+    }
 }
 
 StorageResult SlotPair::persist_running() {

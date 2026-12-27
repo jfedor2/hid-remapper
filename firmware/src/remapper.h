@@ -19,7 +19,8 @@
 
 typedef bool (*send_report_t)(uint8_t interface, const uint8_t* report_with_id, uint8_t len);
 
-void set_mapping_from_config();
+// Returns false if there's no room for the tables it makes, then nothing is mapped.
+bool set_mapping_from_config();
 // Devices (USB devices with HID or MIDI interfaces, Bluetooth devices) that we keep track of.
 // More than that are used, but not listed or logged.
 #define MAX_CONNECTED_DEVICES 24

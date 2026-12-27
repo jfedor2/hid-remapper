@@ -295,8 +295,8 @@ static void read_begin(BlobId blob) {
     }
 }
 
-// The running config's bytes were overwritten by a failed write (only
-// possible after an unpersisted commit): go back to the persisted config.
+// Go back to the persisted config: the running config's bytes were overwritten
+// by a failed write (only possible after an unpersisted commit), or it doesn't fit.
 static void reload_running_config() {
     SlotPair& slots = config_slots();
     if (apply_config_pb(slots.running_data(), slots.running_length(), false) != ApplyConfigResult::OK) {
@@ -368,9 +368,17 @@ static void write_commit(uint32_t crc, uint8_t flags) {
     reset_state();
 }
 
-void config_pb_mappings_set() {
-    if (response_pending) {
-        mappings_set = true;
+void config_pb_mappings_set(bool fits) {
+    if (!response_pending) {
+        return;
+    }
+    mappings_set = true;
+    // Only once: if the persisted config doesn't fit either, nothing is mapped.
+    if (!fits && (status == Status::OK)) {
+        status = Status::CONFIG_TOO_BIG;
+        persist_pending = false;
+        config_slots().run_persisted();
+        reload_running_config();
     }
 }
 

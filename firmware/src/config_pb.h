@@ -46,8 +46,10 @@ uint16_t config_pb_fill_response(ConfigCommand command, uint8_t* buffer, uint16_
 // The main loop calls these after set_mapping_from_config() and after
 // process_mapping(). A config the host wrote is only persisted (and the
 // command answered) once both have run with it, so that one that crashes us
-// there never makes it to flash.
-void config_pb_mappings_set();
+// there never makes it to flash. fits is what set_mapping_from_config()
+// returned: a config that didn't fit isn't kept, the persisted one is loaded
+// again and the command fails.
+void config_pb_mappings_set(bool fits);
 // Returns true if that answered a command (the response is ready now).
 bool config_pb_mapping_processed();
 

@@ -1209,7 +1209,7 @@ static inline uint64_t target_key(uint8_t tlc, uint16_t port, uint32_t usage) {
 
 int32_t eval_expr(uint16_t expr, uint64_t now, bool dry_run);
 
-void set_mapping_from_config() {
+bool set_mapping_from_config() {
     scratch_reset_high_water();
     // All the sources, grouped by target further down. With a lot of mappings this is
     // big, so it only has what we can't get from the mapping later.
@@ -1619,6 +1619,7 @@ void set_mapping_from_config() {
     if (!fits) {
         // Can't happen within the limits, see DERIVED_BYTES (and the scratch area's size).
         printf("The tables made from the config don't fit, nothing is mapped.\n");
+        log_message(LogType::GENERAL, "Out of room for the configuration.");
         reverse_mapping.forget();
         passthroughs.forget();
         reverse_mapping_macros.forget();
@@ -1770,6 +1771,8 @@ void set_mapping_from_config() {
 
     set_gpio_inout_masks(gpio_in_mask_, gpio_out_mask_);
     update_their_descriptor_derivates();
+
+    return fits;
 }
 
 bool differ_on_absolute(const uint8_t* report1, const uint8_t* report2, const our_report_t& our_report) {
