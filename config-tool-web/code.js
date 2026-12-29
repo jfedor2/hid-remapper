@@ -2,6 +2,7 @@ import crc32 from './crc.js';
 import usages, { target_tlc } from './usages.js';
 import examples from './examples.js';
 import * as pbdev from './pb_device.js';
+import { setup_hardware, clear_hardware, read_hardware, show_hardware, changed_hardware, write_hardware } from './hardware.js';
 import { BLOB_CONFIG, BLOB_DEVICE_INFO, READ_BEGIN, SUPPORTED_COMPAT_VERSION, sleep } from './pb_device.js';
 
 const REPORT_ID_CONFIG = 100;
@@ -243,6 +244,8 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     setup_examples();
+    setup_hardware();
+    clear_hardware();
     source_modal = new bootstrap.Modal(document.getElementById('source_usage_modal'), {});
     target_modal = new bootstrap.Modal(document.getElementById('target_usage_modal'), {});
     set_ui_state();
@@ -255,6 +258,7 @@ async function open_device() {
     busy = true;
 
     clear_error();
+    clear_hardware();
     outdated_device = null;
     let success = false;
 
@@ -312,8 +316,13 @@ async function load_from_device() {
     try {
         const pb = await pb_types_promise;
         const message = pb.Config.decode(await read_blob(BLOB_CONFIG));
-        config = config_from_pb(message, pb);
+        const loaded_config = config_from_pb(message, pb);
+        const hardware = await read_hardware(device, device_info);
+        config = loaded_config;
         set_ui_state();
+        if (device != null) {  // it could have been disconnected in the meantime
+            show_hardware(hardware);
+        }
         validate_ui_expressions();
     } catch (e) {
         display_error(e);
@@ -353,6 +362,11 @@ async function save_to_device() {
             if (list.some((item) => item.index >= max)) {
                 throw new Error('The device can have up to ' + max + ' ' + what + '.');
             }
+        }
+        // First, so that if the device rejects these, nothing has been saved yet.
+        const hardware = changed_hardware();
+        if (hardware !== null) {
+            await write_hardware(device, hardware);
         }
         await write_blob(BLOB_CONFIG, pb.Config.encode(message).finish(), true);
 
@@ -1930,6 +1944,7 @@ function hid_on_disconnect(event) {
     if (event.device === device) {
         device = null;
         device_buttons_set_disabled_state(true);
+        clear_hardware();
     }
     if (event.device === outdated_device) {
         outdated_device = null;

@@ -1,4 +1,4 @@
-// Protobuf config protocol, shared by the config tool pages. Needs protobufjs
+// Protobuf config protocol. Needs protobufjs
 // loaded as a global (protobuf) and config.proto next to the page (proto/config.proto,
 // not in this directory: a symbolic link for development, a copy where it's published).
 
@@ -41,7 +41,7 @@ const STATUS_MESSAGES = {
     13: 'the configuration has more mappings, macros, expressions or quirks than the device has room for',
 };
 
-// DeviceInfo.compat_version values these pages work with.
+// DeviceInfo.compat_version values this tool works with.
 export const SUPPORTED_COMPAT_VERSION = 1;
 
 async function load_pb_types() {

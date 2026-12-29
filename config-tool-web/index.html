@@ -60,6 +60,7 @@
             <button class="nav-link text-black text-start text-nowrap" id="nav-actions-tab" data-bs-toggle="tab" data-bs-target="#nav-actions" type="button" role="tab">Actions</button>
             <button class="nav-link text-black text-start text-nowrap" id="nav-monitor-tab" data-bs-toggle="tab" data-bs-target="#nav-monitor" type="button" role="tab">Monitor</button>
             <button class="nav-link text-black text-start text-nowrap" id="nav-log-tab" data-bs-toggle="tab" data-bs-target="#nav-log" type="button" role="tab">Log</button>
+            <button class="nav-link text-black text-start text-nowrap" id="nav-hardware-tab" data-bs-toggle="tab" data-bs-target="#nav-hardware" type="button" role="tab">Hardware</button>
             <button class="nav-link text-black text-start text-nowrap" id="nav-examples-tab" data-bs-toggle="tab" data-bs-target="#nav-examples" type="button" role="tab">Examples</button>
         </div>
         </div>
@@ -399,6 +400,68 @@
             <div class="tab-pane" id="nav-log" role="tabpanel" tabindex="0">
 
                 <textarea id="log" class="form-control font-monospace" rows="24" spellcheck="false" readonly aria-label="Log"></textarea>
+
+            </div>
+
+            <div class="tab-pane" id="nav-hardware" role="tabpanel" tabindex="0">
+
+                <p class="mt-2">These settings let you run HID Remapper firmware on a board it wasn't built for, by telling it which pins to use. Only change them if you know how your board is wired. There are no guarantees that a given board will work.</p>
+                <p>Wrong settings can stop the USB host ports or the LED from working, but the configuration interface always keeps working, so you can come back here and reset them. Changes take effect after the device restarts.</p>
+
+                <button id="hardware_show" type="button" class="btn btn-primary">I know what I'm doing</button>
+
+                <div id="hardware_container" class="d-none">
+                    <p id="hardware_message"></p>
+                    <div id="hardware_settings" class="d-none">
+                        <p id="hardware_device_description" class="text-muted"></p>
+                        <div class="row mt-3">
+                            <div class="col-4 text-end">
+                                <label for="usb_port_count" class="col-form-label">USB host ports</label>
+                            </div>
+                            <div class="col-3">
+                                <select id="usb_port_count" class="form-select"></select>
+                            </div>
+                            <div class="col-5 col-form-label text-muted" id="usb_port_count_default"></div>
+                        </div>
+                        <div id="usb_port_rows"></div>
+                        <div class="row mt-3">
+                            <div class="col-4 text-end">
+                                <label for="vbus_enable_pin" class="col-form-label">VBUS enable pin</label>
+                            </div>
+                            <div class="col-3">
+                                <input type="number" min="0" id="vbus_enable_pin" class="form-control text-end" placeholder="none">
+                            </div>
+                            <div class="col-5 col-form-label text-muted" id="vbus_enable_pin_default"></div>
+                        </div>
+                        <div class="row mt-3">
+                            <div class="col-4 text-end">
+                                <label for="vbus_enable_active_high" class="col-form-label">VBUS enable active high</label>
+                            </div>
+                            <div class="col-3">
+                                <input type="checkbox" id="vbus_enable_active_high" class="form-check-input align-middle mt-2">
+                            </div>
+                            <div class="col-5 col-form-label text-muted" id="vbus_enable_active_high_default"></div>
+                        </div>
+                        <div class="row mt-3">
+                            <div class="col-4 text-end">
+                                <label for="activity_led_pin" class="col-form-label">Activity LED pin</label>
+                            </div>
+                            <div class="col-3">
+                                <input type="number" min="0" id="activity_led_pin" class="form-control text-end" placeholder="none">
+                            </div>
+                            <div class="col-5 col-form-label text-muted" id="activity_led_pin_default"></div>
+                        </div>
+                        <div class="row mt-3">
+                            <div class="col-4 text-end">
+                                <label for="activity_led_inverted" class="col-form-label">Activity LED inverted</label>
+                            </div>
+                            <div class="col-3">
+                                <input type="checkbox" id="activity_led_inverted" class="form-check-input align-middle mt-2">
+                            </div>
+                            <div class="col-5 col-form-label text-muted" id="activity_led_inverted_default"></div>
+                        </div>
+                    </div>
+                </div>
 
             </div>
 
