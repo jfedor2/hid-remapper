@@ -151,7 +151,7 @@ target_compile_definitions(remapper PUBLIC PICO_DEFAULT_PIO_USB_DP_PIN=0)
 target_compile_definitions(remapper PUBLIC PICO_DEFAULT_PIO_USB_DP_PIN2=2)
 # target_compile_definitions(remapper PUBLIC PICO_DEFAULT_PIO_USB_DP_PIN3=4)
 # target_compile_definitions(remapper PUBLIC PICO_DEFAULT_PIO_USB_DP_PIN4=6)
-# target_compile_definitions(remapper PUBLIC PIO_USB_ROOT_PORT_CNT=4)
+target_compile_definitions(remapper PUBLIC PIO_USB_ROOT_PORT_CNT=4)
 endif()
 
 target_include_directories(remapper PRIVATE
