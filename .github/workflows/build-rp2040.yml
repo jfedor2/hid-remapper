@@ -9,7 +9,7 @@ defaults:
     shell: bash --noprofile --norc -x -e -o pipefail {0}
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
