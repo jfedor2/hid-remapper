@@ -36,7 +36,7 @@ extern bool config_interface_enabled;  // decided at boot
 extern uint8_t resolution_multiplier;
 extern bool resolution_multiplier_from_host;  // the host has set it since the last USB reset
 
-#define NLAYERS 4
+#define NLAYERS 8
 
 
 extern bool monitor_enabled;
