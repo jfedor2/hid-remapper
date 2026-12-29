@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'firmware/**'
+      - 'proto/**'
+      - '.github/workflows/build-rp2040.yml'
   workflow_call:
 defaults:
   run:

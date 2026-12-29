@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'firmware/make_wipe_config.py'
+      - '.github/workflows/build-wipe-config.yml'
   workflow_call:
 defaults:
   run:

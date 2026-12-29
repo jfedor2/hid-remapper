@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'firmware-bluetooth/**'
+      - 'firmware/**'
+      - 'proto/**'
+      - '.github/workflows/build-nrf.yml'
   workflow_call:
 defaults:
   run:
