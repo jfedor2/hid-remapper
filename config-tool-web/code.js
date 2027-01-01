@@ -833,7 +833,11 @@ function download_json() {
     clear_error();
     let element = document.createElement('a');
     element.setAttribute('href', 'data:application/json,' + encodeURIComponent(JSON.stringify(config, null, 4)));
-    element.setAttribute('download', 'hid-remapper-config.json');
+
+    let file_name = document.getElementById('file_name_input').value;
+    file_name = file_name.trim() || 'hid-remapper-config.json';
+
+    element.setAttribute('download', file_name);
 
     element.style.display = 'none';
     document.body.appendChild(element);
@@ -887,6 +891,7 @@ function file_uploaded() {
     }
 
     document.getElementById("file_input").value = '';
+    document.getElementById('file_name_input').value = file.name;
 }
 
 async function send_feature_command(command, fields = [], version = CONFIG_VERSION) {
